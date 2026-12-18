@@ -1,0 +1,101 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+@Observable
+final class PreferencesStore {
+    private enum Key {
+        static let alwaysOnTop = "grindstone.pref.alwaysOnTop"
+        static let pauseColor = "grindstone.pref.pauseColor"
+        static let defaultTaskColor = "grindstone.pref.defaultTaskColor"
+        static let shortcuts = "grindstone.pref.shortcuts"
+    }
+
+    private let defaults: UserDefaults
+
+    var onAlwaysOnTopChanged: ((Bool) -> Void)?
+    var onShortcutsChanged: (([HotKeyAction: HotKeyShortcut]) -> Void)?
+
+    var alwaysOnTop: Bool {
+        didSet {
+            defaults.set(alwaysOnTop, forKey: Key.alwaysOnTop)
+            onAlwaysOnTopChanged?(alwaysOnTop)
+        }
+    }
+
+    var pauseColorRGBA: RGBAColor {
+        didSet { Self.encode(pauseColorRGBA, forKey: Key.pauseColor, in: defaults) }
+    }
+
+    var defaultTaskColorRGBA: RGBAColor {
+        didSet { Self.encode(defaultTaskColorRGBA, forKey: Key.defaultTaskColor, in: defaults) }
+    }
+
+    /// Maps each action to its bound shortcut (omitted key means unassigned).
+    private(set) var shortcuts: [HotKeyAction: HotKeyShortcut] {
+        didSet {
+            Self.encode(shortcuts, forKey: Key.shortcuts, in: defaults)
+            onShortcutsChanged?(shortcuts)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.alwaysOnTop = defaults.object(forKey: Key.alwaysOnTop) as? Bool ?? true
+        self.pauseColorRGBA = Self.decode(RGBAColor.self, forKey: Key.pauseColor, in: defaults) ?? .defaultPauseAmber
+        self.defaultTaskColorRGBA = Self.decode(RGBAColor.self, forKey: Key.defaultTaskColor, in: defaults) ?? .defaultFocusBlue
+        self.shortcuts = Self.decode([HotKeyAction: HotKeyShortcut].self, forKey: Key.shortcuts, in: defaults)
+            ?? Self.defaultShortcuts()
+    }
+
+    var pauseColor: Color {
+        get { pauseColorRGBA.color }
+        set { pauseColorRGBA = RGBAColor(color: newValue) }
+    }
+
+    var defaultTaskColor: Color {
+        get { defaultTaskColorRGBA.color }
+        set { defaultTaskColorRGBA = RGBAColor(color: newValue) }
+    }
+
+    func shortcut(for action: HotKeyAction) -> HotKeyShortcut? {
+        shortcuts[action]
+    }
+
+    func setShortcut(_ shortcut: HotKeyShortcut?, for action: HotKeyAction) {
+        var updated = shortcuts
+        if let shortcut {
+            for (existingAction, existingShortcut) in updated where existingShortcut == shortcut && existingAction != action {
+                updated.removeValue(forKey: existingAction)
+            }
+            updated[action] = shortcut
+        } else {
+            updated.removeValue(forKey: action)
+        }
+        shortcuts = updated
+    }
+
+    func resetColorsToDefaults() {
+        pauseColorRGBA = .defaultPauseAmber
+        defaultTaskColorRGBA = .defaultFocusBlue
+    }
+
+    func resetShortcutsToDefaults() {
+        shortcuts = Self.defaultShortcuts()
+    }
+
+    static func defaultShortcuts() -> [HotKeyAction: HotKeyShortcut] {
+        Dictionary(uniqueKeysWithValues: HotKeyAction.allCases.map { ($0, $0.defaultShortcut) })
+    }
+
+    private static func encode<T: Encodable>(_ value: T, forKey key: String, in defaults: UserDefaults) {
+        if let data = JSONCodec.encode(value) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    private static func decode<T: Decodable>(_ type: T.Type, forKey key: String, in defaults: UserDefaults) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return JSONCodec.decode(type, from: data)
+    }
+}

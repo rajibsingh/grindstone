@@ -1,0 +1,291 @@
+import Foundation
+import Testing
+@testable import Grindstone
+
+private final class InMemorySnapshotStore: TimerSnapshotStoring, @unchecked Sendable {
+    var snapshot: TimerSnapshot?
+
+    func save(_ snapshot: TimerSnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func load() -> TimerSnapshot? {
+        snapshot
+    }
+
+    func clear() {
+        snapshot = nil
+    }
+}
+
+@MainActor
+@Suite("PomodoroTimerEngine")
+struct PomodoroTimerEngineTests {
+    @Test("Counts up smoothly from 00:00 into H:MM:SS and transitions Start -> Pause -> Resume -> Start")
+    func countsUpAndTransitionsControlLabels() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+        let task = TaskDescriptor(id: UUID(), name: "Coding", colorRGBA: .defaultFocusBlue)
+        engine.bootstrap(with: [task])
+
+        #expect(!engine.isRunning)
+        #expect(!engine.hasActiveSession)
+        #expect(engine.formattedElapsedTime == "00:00")
+        #expect(engine.primaryControlTitle == "Start")
+        #expect(engine.statusTitle == "Ready")
+
+        engine.play()
+        #expect(engine.isRunning)
+        #expect(engine.primaryControlTitle == "Pause")
+        #expect(engine.statusTitle == "Tracking")
+
+        now = now.addingTimeInterval(305) // 5m 05s
+        engine.tick()
+        #expect(engine.formattedElapsedTime == "05:05")
+
+        engine.pause()
+        #expect(!engine.isRunning)
+        #expect(engine.primaryControlTitle == "Resume")
+        #expect(engine.statusTitle == "Paused")
+
+        now = now.addingTimeInterval(120) // 2 minutes pass while paused
+        #expect(engine.formattedElapsedTime == "05:05")
+
+        engine.play()
+        now = now.addingTimeInterval(3600) // +1 hour -> 1:05:05
+        engine.tick()
+        #expect(engine.formattedElapsedTime == "1:05:05")
+
+        engine.discardSession()
+        #expect(engine.formattedElapsedTime == "00:00")
+        #expect(engine.primaryControlTitle == "Start")
+        #expect(!engine.hasActiveSession)
+    }
+
+    @Test("Discard resets elapsed time and pauses without logging, while preserving draft note")
+    func discardClearsElapsedWithoutLogging() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let task = TaskDescriptor(id: UUID(), name: "Writing")
+        engine.bootstrap(with: [task])
+        engine.sessionNotes = "Drafting outline"
+        engine.play()
+
+        now = now.addingTimeInterval(400)
+        engine.tick()
+        engine.discardSession()
+
+        #expect(!engine.isRunning)
+        #expect(engine.elapsedSeconds == 0)
+        #expect(engine.sessionNotes == "Drafting outline")
+        #expect(recorded.isEmpty)
+    }
+
+    @Test("Stop & Log ignores accidental starts under 1 minute and logs sessions >= 1 minute")
+    func stopAndLogEnforcesOneMinuteMinimum() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let task = TaskDescriptor(id: UUID(), name: "Design", colorRGBA: RGBAColor.taskPalette[2])
+        engine.bootstrap(with: [task])
+
+        // 45 seconds -> ignored
+        engine.play()
+        now = now.addingTimeInterval(45)
+        let loggedShort = engine.stopAndLog()
+        #expect(!loggedShort)
+        #expect(recorded.isEmpty)
+        #expect(!engine.hasActiveSession)
+
+        // 10 minutes -> logged with taskID, color snapshot, and trimmed notes
+        engine.sessionNotes = "  Finished wireframes  "
+        engine.play()
+        now = now.addingTimeInterval(600)
+        let loggedLong = engine.stopAndLog()
+        #expect(loggedLong)
+        #expect(recorded.count == 1)
+        #expect(recorded[0].taskID == task.id)
+        #expect(recorded[0].taskNameSnapshot == "Design")
+        #expect(recorded[0].colorSnapshotRGBA == task.colorRGBA)
+        #expect(recorded[0].durationSeconds == 600)
+        #expect(recorded[0].notes == "Finished wireframes")
+        #expect(engine.sessionNotes.isEmpty)
+        #expect(engine.elapsedSeconds == 0)
+    }
+
+    @Test("Stop & Log with cap date ends cleanly at scheduled block boundary")
+    func stopAndLogCappedAtScheduledBlockStart() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let start = now
+        let scheduledBlockStart = start.addingTimeInterval(600) // 10 min after start
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let task = TaskDescriptor(id: UUID(), name: "Engineering")
+        engine.bootstrap(with: [task])
+        engine.play()
+
+        // User answers collision prompt 20s after scheduledBlockStart
+        now = scheduledBlockStart.addingTimeInterval(20)
+        engine.tick()
+        let logged = engine.stopAndLog(cappedAt: scheduledBlockStart)
+
+        #expect(logged)
+        #expect(recorded.count == 1)
+        #expect(recorded[0].startedAt == start)
+        #expect(recorded[0].endedAt == scheduledBlockStart)
+        #expect(recorded[0].durationSeconds == 600)
+    }
+
+    @Test("Switching tasks logs active session >= 1 min and loads new task paused without auto-start")
+    func switchTaskLogsElapsedAndWaitsPaused() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let taskA = TaskDescriptor(id: UUID(), name: "Task A", colorRGBA: RGBAColor.taskPalette[0])
+        let taskB = TaskDescriptor(id: UUID(), name: "Task B", colorRGBA: RGBAColor.taskPalette[1])
+        engine.bootstrap(with: [taskA, taskB])
+
+        engine.sessionNotes = "Refactored auth"
+        engine.play()
+        now = now.addingTimeInterval(420) // 7 min
+        engine.selectTask(taskB)
+
+        #expect(recorded.count == 1)
+        #expect(recorded[0].taskID == taskA.id)
+        #expect(recorded[0].durationSeconds == 420)
+        #expect(recorded[0].notes == "Refactored auth")
+
+        #expect(engine.selectedTask?.id == taskB.id)
+        #expect(!engine.isRunning)
+        #expect(!engine.hasActiveSession)
+        #expect(engine.elapsedSeconds == 0)
+        #expect(engine.sessionNotes.isEmpty)
+    }
+
+    @Test("Mid-session pauses record PauseIntervals and appear in liveBlock")
+    func midSessionPausesRecordedAndShownInLiveBlock() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let start = now
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let task = TaskDescriptor(id: UUID(), name: "Writing")
+        engine.bootstrap(with: [task])
+        engine.play()
+
+        // Track 4 min, pause 3 min, resume and track 6 min.
+        now = now.addingTimeInterval(4 * 60)
+        engine.tick()
+        engine.pause()
+        let pauseStart = now
+
+        now = now.addingTimeInterval(3 * 60)
+        let pausedLive = engine.liveBlock(at: now)
+        #expect(pausedLive?.isPaused == true)
+        #expect(pausedLive?.startedAt == start)
+        #expect(pausedLive?.currentEnd == now)
+        #expect(pausedLive?.pauseIntervals == [PauseInterval(startedAt: pauseStart, endedAt: now)])
+
+        engine.play()
+        now = now.addingTimeInterval(6 * 60)
+        engine.stopAndLog()
+
+        #expect(recorded.count == 1)
+        #expect(recorded[0].durationSeconds == 10 * 60)
+        #expect(recorded[0].pauseIntervals == [PauseInterval(startedAt: pauseStart, endedAt: pauseStart.addingTimeInterval(3 * 60))])
+    }
+
+    @Test("Pauses under 1 minute are dropped from liveBlock and recorded sessions")
+    func subMinutePausesAreDropped() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let engine = PomodoroTimerEngine(
+            snapshotStore: InMemorySnapshotStore(),
+            nowProvider: { now }
+        )
+
+        var recorded: [CompletedSessionPayload] = []
+        engine.onRecordSession = { recorded.append($0) }
+
+        let task = TaskDescriptor(id: UUID(), name: "Coding")
+        engine.bootstrap(with: [task])
+        engine.play()
+
+        // Track 2 min, pause 45s (< 1 min), resume, track 2 min, stop
+        now = now.addingTimeInterval(120)
+        engine.tick()
+        engine.pause()
+
+        now = now.addingTimeInterval(45)
+        let shortPausedLive = engine.liveBlock(at: now)
+        #expect(shortPausedLive?.pauseIntervals.isEmpty == true)
+
+        engine.play()
+        now = now.addingTimeInterval(120)
+        engine.stopAndLog()
+
+        #expect(recorded.count == 1)
+        #expect(recorded[0].pauseIntervals.isEmpty)
+    }
+
+    @Test("Quit mid-session persists elapsed time, notes, and pause state and restores paused on relaunch")
+    func quitAndRelaunchRestoresPausedCountUpState() {
+        let snapshotStore = InMemorySnapshotStore()
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let task = TaskDescriptor(id: UUID(), name: "Deep Work")
+
+        let engine1 = PomodoroTimerEngine(snapshotStore: snapshotStore, nowProvider: { now })
+        engine1.bootstrap(with: [task])
+        engine1.sessionNotes = "Halfway through API tests"
+        engine1.play()
+        now = now.addingTimeInterval(330) // 5m 30s
+        engine1.handleAppWillTerminate()
+
+        #expect(!engine1.isRunning)
+        #expect(snapshotStore.snapshot != nil)
+
+        // Relaunch 1 hour later
+        now = now.addingTimeInterval(3600)
+        let engine2 = PomodoroTimerEngine(snapshotStore: snapshotStore, nowProvider: { now })
+        engine2.bootstrap(with: [task])
+
+        #expect(!engine2.isRunning)
+        #expect(engine2.hasActiveSession)
+        #expect(engine2.selectedTask?.id == task.id)
+        #expect(engine2.sessionNotes == "Halfway through API tests")
+        #expect(engine2.primaryControlTitle == "Resume")
+        #expect(abs(engine2.elapsedSeconds - 330) < 0.01)
+    }
+}

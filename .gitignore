@@ -1,0 +1,61 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Xcode user state & workspace noise
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.xcconfig.local
+
+# Xcode & Swift build directories
+build/
+Build/
+DerivedData/
+.build/
+.swiftpm/
+*.hmap
+*.xcresult/
+*.xccovarchive/
+*.xccovreport/
+*.log
+
+# Compiled binaries, bundles, libraries & distribution artifacts
+*.app/
+*.xctest/
+*.xpc/
+*.appex/
+*.framework/
+*.xcframework/
+*.bundle/
+*.dSYM/
+*.dSYM.zip
+*.xcarchive/
+*.ipa
+*.pkg
+*.dmg
+*.o
+*.a
+*.dylib
+*.so
+*.dll
+*.exe
+*.bc
+*.pcm
+*.swiftmodule
+*.swiftdoc
+*.swiftsourceinfo
+
+# Code signing & provisioning
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+
+# Editor & temporary files
+*.swp
+*~

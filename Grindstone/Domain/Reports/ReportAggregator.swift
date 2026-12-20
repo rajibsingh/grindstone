@@ -28,18 +28,47 @@ enum DailyReportEntry: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+struct CompletedTaskReportEntry: Identifiable, Equatable, Hashable, Sendable {
+    let id: UUID
+    let name: String
+    let details: String
+    let areaName: String
+    let areaColorRGBA: RGBAColor
+    let wasRecurring: Bool
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        details: String = "",
+        areaName: String,
+        areaColorRGBA: RGBAColor = .defaultFocusBlue,
+        wasRecurring: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.details = details
+        self.areaName = areaName
+        self.areaColorRGBA = areaColorRGBA
+        self.wasRecurring = wasRecurring
+    }
+}
+
 struct DailyReportSummary: Equatable, Sendable {
     let date: Date
+    let isFutureSchedule: Bool
     let sessions: [FocusSessionRecord]
     let manualBlocks: [ManualTimeBlockRecord]
     let entries: [DailyReportEntry]
+    let completedTasks: [CompletedTaskReportEntry]
+    let sessionAreaNames: [UUID: String]
     let totalTrackedSeconds: Int
     let trackedSessionCount: Int
     let totalManualSeconds: Int
     let manualBlockCount: Int
     let totalPausedSeconds: Int
 
-    var isEmpty: Bool { entries.isEmpty }
+    var completedTaskCount: Int { completedTasks.count }
+    var isEmpty: Bool { entries.isEmpty && completedTasks.isEmpty }
 
     var formattedTotalTracked: String {
         DurationFormatter.humanReadable(seconds: totalTrackedSeconds)
@@ -76,8 +105,39 @@ enum ReportAggregator {
         date: Date,
         sessions: [FocusSessionRecord],
         manualBlocks: [ManualTimeBlockRecord] = [],
-        asOf: Date? = nil
+        completedTasks: [CompletedTaskReportEntry] = [],
+        activitiesByID: [UUID: ActivityDescriptor] = [:],
+        asOf: Date? = nil,
+        calendar: Calendar = .current
     ) -> DailyReportSummary {
+        let isFutureSchedule: Bool
+        if let asOf {
+            isFutureSchedule = calendar.startOfDay(for: date) > calendar.startOfDay(for: asOf)
+        } else {
+            isFutureSchedule = false
+        }
+
+        if isFutureSchedule {
+            let scheduledBlocks = manualBlocks.sorted { $0.startedAt < $1.startedAt }
+            let entries = scheduledBlocks.map(DailyReportEntry.manualBlock)
+            let totalManualSeconds = scheduledBlocks.reduce(0) { $0 + $1.durationSeconds }
+
+            return DailyReportSummary(
+                date: date,
+                isFutureSchedule: true,
+                sessions: [],
+                manualBlocks: scheduledBlocks,
+                entries: entries,
+                completedTasks: [],
+                sessionAreaNames: [:],
+                totalTrackedSeconds: 0,
+                trackedSessionCount: 0,
+                totalManualSeconds: totalManualSeconds,
+                manualBlockCount: scheduledBlocks.count,
+                totalPausedSeconds: 0
+            )
+        }
+
         // Keep tracked sessions (and gracefully preserve any non-zero legacy historical rows in Past Reports).
         let visibleSessions = sessions
             .filter { !$0.isLegacyRest || $0.durationSeconds > 0 }
@@ -100,6 +160,13 @@ enum ReportAggregator {
             return lhs.endedAt < rhs.endedAt
         }
 
+        var sessionAreaNames: [UUID: String] = [:]
+        for session in visibleSessions {
+            if let areaName = session.resolvedAreaName(activitiesByID: activitiesByID), !areaName.isEmpty {
+                sessionAreaNames[session.id] = areaName
+            }
+        }
+
         let trackedOnly = visibleSessions.filter { !$0.isLegacyRest }
         let totalTrackedSeconds = trackedOnly.reduce(0) { $0 + max(0, $1.durationSeconds) }
         let totalManualSeconds = elapsedManualBlocks.reduce(0) { $0 + $1.durationSeconds }
@@ -107,9 +174,12 @@ enum ReportAggregator {
 
         return DailyReportSummary(
             date: date,
+            isFutureSchedule: false,
             sessions: visibleSessions,
             manualBlocks: elapsedManualBlocks,
             entries: entries,
+            completedTasks: completedTasks,
+            sessionAreaNames: sessionAreaNames,
             totalTrackedSeconds: totalTrackedSeconds,
             trackedSessionCount: trackedOnly.count,
             totalManualSeconds: totalManualSeconds,
@@ -118,11 +188,43 @@ enum ReportAggregator {
         )
     }
 
+    /// Lightweight metadata projection for month-calendar highlighting without decoding session JSON blobs.
+    struct SessionDayStamp: Sendable {
+        let startedAt: Date
+        let isLegacyRest: Bool
+        let durationSeconds: Int
+    }
+
+    struct ManualBlockDayStamp: Sendable {
+        let startedAt: Date
+        let endedAt: Date
+    }
+
     /// Returns day-of-month numbers (1...31) in the target month that contain at least one
     /// tracked session or elapsed manual block.
     static func activeDayNumbers(
         for sessions: [FocusSessionRecord],
         manualBlocks: [ManualTimeBlockRecord] = [],
+        asOf: Date? = nil,
+        inMonthContaining monthDate: Date,
+        calendar: Calendar = .current
+    ) -> Set<Int> {
+        activeDayNumbers(
+            forSessionStamps: sessions.map {
+                SessionDayStamp(startedAt: $0.startedAt, isLegacyRest: $0.isLegacyRest, durationSeconds: $0.durationSeconds)
+            },
+            manualBlockStamps: manualBlocks.map {
+                ManualBlockDayStamp(startedAt: $0.startedAt, endedAt: $0.endedAt)
+            },
+            asOf: asOf,
+            inMonthContaining: monthDate,
+            calendar: calendar
+        )
+    }
+
+    static func activeDayNumbers(
+        forSessionStamps sessions: [SessionDayStamp],
+        manualBlockStamps manualBlocks: [ManualBlockDayStamp],
         asOf: Date? = nil,
         inMonthContaining monthDate: Date,
         calendar: Calendar = .current

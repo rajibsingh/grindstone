@@ -11,7 +11,7 @@ struct ReportAggregatorTests {
 
         let session1 = FocusSessionRecord(
             id: UUID(),
-            taskNameSnapshot: "Coding",
+            activityNameSnapshot: "Coding",
             startedAt: base,
             endedAt: base.addingTimeInterval(1800),
             durationSeconds: 1500,
@@ -28,7 +28,7 @@ struct ReportAggregatorTests {
         )
         let session2 = FocusSessionRecord(
             id: UUID(),
-            taskNameSnapshot: "Review",
+            activityNameSnapshot: "Review",
             startedAt: base.addingTimeInterval(3600),
             endedAt: base.addingTimeInterval(4500),
             durationSeconds: 900
@@ -75,7 +75,7 @@ struct ReportAggregatorTests {
         let sessions = [dec3, nov30].map { date in
             FocusSessionRecord(
                 id: UUID(),
-                taskNameSnapshot: "Focus",
+                activityNameSnapshot: "Focus",
                 startedAt: date,
                 endedAt: date.addingTimeInterval(1500),
                 durationSeconds: 1500
@@ -95,6 +95,43 @@ struct ReportAggregatorTests {
         )
 
         #expect(activeDays == [3, 13])
+    }
+
+    @Test("Future day reports display scheduled blocks only")
+    func futureDayShowsScheduledBlocksOnly() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 10))!
+        let tomorrowStart = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 9))!
+        let scheduledBlock = ManualTimeBlockRecord(
+            id: UUID(),
+            title: "Sprint Planning",
+            startedAt: tomorrowStart,
+            endedAt: tomorrowStart.addingTimeInterval(3600)
+        )
+        let straySession = FocusSessionRecord(
+            id: UUID(),
+            activityNameSnapshot: "Coding",
+            startedAt: tomorrowStart.addingTimeInterval(3600),
+            endedAt: tomorrowStart.addingTimeInterval(5400),
+            durationSeconds: 1800
+        )
+
+        let summary = ReportAggregator.summarizeDay(
+            date: tomorrowStart,
+            sessions: [straySession],
+            manualBlocks: [scheduledBlock],
+            asOf: today,
+            calendar: calendar
+        )
+
+        #expect(summary.isFutureSchedule)
+        #expect(summary.sessions.isEmpty)
+        #expect(summary.manualBlocks == [scheduledBlock])
+        #expect(summary.manualBlockCount == 1)
+        #expect(summary.totalManualSeconds == 3600)
+        #expect(summary.entries.count == 1)
     }
 
     @Test("Formats durations clearly across seconds, minutes, and hours")

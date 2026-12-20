@@ -79,16 +79,24 @@ final class ManualBlockRepository {
         saveContext()
     }
 
-    /// Atomically applies push-forward updates and newly split next-day manual blocks in a single save.
+    /// Atomically applies push-forward updates and newly split next-day manual blocks in a single save,
+    /// fetching all blocks to update in one batch query (no N+1 lookups).
     func applyMutationBatch(
         updated: [ManualTimeBlockRecord],
         created: [ManualTimeBlockRecord]
     ) {
-        for record in updated {
-            if let existing = block(byID: record.id) {
-                existing.title = record.title
-                existing.startedAt = record.startedAt
-                existing.endedAt = record.endedAt
+        if !updated.isEmpty {
+            let updatedIDs = Set(updated.map(\.id))
+            let predicate = #Predicate<ManualTimeBlock> { updatedIDs.contains($0.id) }
+            let fetched = (try? modelContext.fetch(FetchDescriptor<ManualTimeBlock>(predicate: predicate))) ?? []
+            let existingByID = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0) })
+
+            for record in updated {
+                if let existing = existingByID[record.id] {
+                    existing.title = record.title
+                    existing.startedAt = record.startedAt
+                    existing.endedAt = record.endedAt
+                }
             }
         }
         for record in created {

@@ -1,23 +1,27 @@
 import SwiftUI
 
-struct TaskDropdownView: View {
-    let tasks: [TaskDescriptor]
-    let selectedTask: TaskDescriptor?
-    let onSelect: (TaskDescriptor) -> Void
+struct ActivityDropdownView: View {
+    let groupedActivities: [(area: AreaDescriptor, activities: [ActivityDescriptor])]
+    let selectedActivity: ActivityDescriptor?
+    let onSelect: (ActivityDescriptor) -> Void
     let onCreateNew: () -> Void
-    let onEdit: (TaskDescriptor) -> Void
-    let onDelete: (TaskDescriptor) -> Void
+    let onEdit: (ActivityDescriptor) -> Void
+    let onDelete: (ActivityDescriptor) -> Void
 
     @State private var isPopoverPresented = false
+
+    private var hasAnyActivities: Bool {
+        groupedActivities.contains { !$0.activities.isEmpty }
+    }
 
     var body: some View {
         Button {
             isPopoverPresented.toggle()
         } label: {
             HStack(spacing: 7) {
-                if let selectedTask {
+                if let selectedActivity {
                     Circle()
-                        .fill(selectedTask.color)
+                        .fill(selectedActivity.color)
                         .frame(width: 9, height: 9)
                 } else {
                     Image(systemName: "checklist")
@@ -25,7 +29,7 @@ struct TaskDropdownView: View {
                         .font(.caption)
                 }
 
-                Text(selectedTask?.name ?? "Select a Task…")
+                Text(selectedActivity?.name ?? "Select an Activity…")
                     .font(.subheadline)
                     .fontWeight(.medium)
                     .lineLimit(1)
@@ -50,11 +54,11 @@ struct TaskDropdownView: View {
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
-            taskListPopover
+            activityListPopover
         }
     }
 
-    private var taskListPopover: some View {
+    private var activityListPopover: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 isPopoverPresented = false
@@ -63,7 +67,7 @@ struct TaskDropdownView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.circle.fill")
                         .foregroundStyle(Color.accentColor)
-                    Text("New Task…")
+                    Text("New Activity…")
                         .fontWeight(.medium)
                     Spacer()
                 }
@@ -75,44 +79,61 @@ struct TaskDropdownView: View {
 
             Divider()
 
-            if tasks.isEmpty {
-                Text("No saved tasks yet.")
+            if !hasAnyActivities {
+                Text("No saved activities yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(tasks) { task in
-                            TaskDropdownRow(
-                                task: task,
-                                isSelected: task.id == selectedTask?.id,
-                                onSelect: {
-                                    isPopoverPresented = false
-                                    onSelect(task)
-                                },
-                                onEdit: {
-                                    isPopoverPresented = false
-                                    onEdit(task)
-                                },
-                                onDelete: {
-                                    onDelete(task)
-                                }
-                            )
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(groupedActivities, id: \.area.id) { group in
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(group.area.color)
+                                    .frame(width: 7, height: 7)
+                                Text(group.area.name)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .textCase(.uppercase)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.top, 6)
+                            .padding(.bottom, 2)
+
+                            ForEach(group.activities) { activity in
+                                ActivityDropdownRow(
+                                    activity: activity,
+                                    isSelected: activity.id == selectedActivity?.id,
+                                    onSelect: {
+                                        isPopoverPresented = false
+                                        onSelect(activity)
+                                    },
+                                    onEdit: {
+                                        isPopoverPresented = false
+                                        onEdit(activity)
+                                    },
+                                    onDelete: {
+                                        onDelete(activity)
+                                    }
+                                )
+                            }
                         }
                     }
                     .padding(6)
                 }
-                .frame(maxHeight: 240)
+                .frame(maxHeight: 280)
             }
         }
-        .frame(width: 260)
+        .frame(width: 270)
     }
 }
 
-private struct TaskDropdownRow: View {
-    let task: TaskDescriptor
+private struct ActivityDropdownRow: View {
+    let activity: ActivityDescriptor
     let isSelected: Bool
     let onSelect: () -> Void
     let onEdit: () -> Void
@@ -131,10 +152,10 @@ private struct TaskDropdownRow: View {
                         .frame(width: 12)
 
                     Circle()
-                        .fill(task.color)
+                        .fill(activity.color)
                         .frame(width: 9, height: 9)
 
-                    Text(task.name)
+                    Text(activity.name)
                         .font(.subheadline)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -154,7 +175,7 @@ private struct TaskDropdownRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help("Edit \(task.name)")
+                .help("Edit \(activity.name)")
 
                 Button(action: onDelete) {
                     Image(systemName: "trash")
@@ -164,7 +185,7 @@ private struct TaskDropdownRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .help("Delete \(task.name)")
+                .help("Delete \(activity.name)")
             }
         }
         .padding(.horizontal, 6)

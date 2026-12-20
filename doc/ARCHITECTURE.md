@@ -22,22 +22,23 @@
 ```text
 Grindstone/
 ├── App/
-│   ├── GrindstoneApp.swift                  # @main entry point, Window/Settings scenes (Main Timer + Planner + Reports), dependency wiring
-│   └── AppCoordinator.swift              # Thin composition root connecting Timer, Planner collision prompts/pushes, lifecycle, and shortcuts
+│   ├── GrindstoneApp.swift               # @main entry point, Window/Settings scenes + Reports menu bar commands
+│   ├── AppCoordinator.swift              # Thin composition root wiring repositories, cache, timer, collision coordinator & system services
+│   └── PlannerCollisionCoordinator.swift # 1-minute advance scheduled-block collision prompts & incremental push state machine
 ├── Domain/
 │   ├── Models/                           # Shared models across Timer, Planner & Reports
-│   │   ├── PomodoroTask.swift            # @Model (SwiftData): id, name, colorData (per-task RGBAColor), createdAt
-│   │   ├── FocusSession.swift            # @Model (SwiftData): id, taskID, taskNameSnapshot, colorSnapshotData,
+│   │   ├── Activity.swift                # ActivityDescriptor + @Model Activity (typealias to PomodoroTask for zero-loss SwiftData storage)
+│   │   ├── FocusSession.swift            # @Model (SwiftData): id, activityID/activityNameSnapshot (legacy column names retained), colorSnapshotData,
 │   │   │                                 #   startedAt, endedAt, durationSeconds, notes, pauseIntervalsData, legacy phaseRawValue
 │   │   ├── PauseInterval.swift           # Codable struct: startedAt, endedAt
 │   │   ├── ManualTimeBlock.swift         # @Model (SwiftData): id, title, startedAt, endedAt, createdAt
 │   │   ├── TimerSnapshot.swift           # Codable struct for persisting paused count-up timer state + pause intervals across quit/relaunch
-│   │   ├── RGBAColor.swift               # Codable color helper + curated non-amber/non-gray task color palette & Pause amber default
+│   │   ├── RGBAColor.swift               # Codable color helper + curated non-amber/non-gray activity color palette & Pause amber default
 │   │   └── HotKeyShortcut.swift          # Codable keyCode + Carbon modifiers + display string formatting
 │   ├── Engine/                           # Timer domain
-│   │   └── PomodoroTimerEngine.swift     # @Observable count-up stopwatch: start/pause/resume/stopAndLog (≥ 60s)/discard/switchTask + pause tracking
+│   │   └── PomodoroTimerEngine.swift     # @Observable count-up stopwatch: start/pause/resume/stopAndLog (≥ 60s)/discard/selectActivity + pause tracking
 │   ├── Planner/                          # Planner domain (pure, unit-testable)
-│   │   ├── PlannerTimelineBuilder.swift  # Builds tracked blocks (with dynamic task colors + inline pause bands) & live growing block up to `now`
+│   │   ├── PlannerTimelineBuilder.swift  # Builds tracked blocks (with dynamic activity colors + inline pause bands) & live growing block up to `now`
 │   │   ├── PlannerCollisionResolver.swift# Pure 5-min snapping, boundary clamping, gap-fit validation, upcoming collision check, cascade push & midnight split
 │   │   └── PlannerTimelineItem.swift     # Immutable display models for tracked blocks & segments
 │   └── Reports/                          # Shared read-only reporting & LLM export domain
@@ -45,40 +46,43 @@ Grindstone/
 │       └── MarkdownReportFormatter.swift # Pure LLM-ready GFM table + summary formatter (incl. Manual blocks & pause intervals)
 ├── Services/
 │   ├── Persistence/
-│   │   ├── TaskRepository.swift          # CRUD, per-task distinct default color selection, first-launch default task seeding
-│   │   ├── SessionRepository.swift       # Log tracked sessions (with taskID & pauses), date-range queries, edit notes/task/range, delete
-│   │   ├── ManualBlockRepository.swift   # CRUD + date-range queries + atomic batch push/midnight-split updates
+│   │   ├── ActivityRepository.swift      # CRUD, per-activity distinct default color selection, first-launch default activity seeding
+│   │   ├── SessionRepository.swift       # Log tracked sessions (with activityID & pauses), date-range queries, edit notes/activity/range, delete
+│   │   ├── ManualBlockRepository.swift   # CRUD + date-range queries + single-query atomic batch push/midnight-split updates
+│   │   ├── DayRecordCache.swift          # Bounded 2-day in-memory cache (Today + viewed day) eliminating repeated SQLite/JSON work
 │   │   └── TimerSnapshotStore.swift      # UserDefaults persistence for quit/relaunch state recovery
 │   ├── Settings/
-│   │   └── PreferencesStore.swift        # @Observable wrapper over UserDefaults (Pause color, default task color, alwaysOnTop, shortcuts)
+│   │   └── PreferencesStore.swift        # @Observable wrapper over UserDefaults (Pause color, default activity color, alwaysOnTop, shortcuts)
 │   └── System/
 │       ├── LaunchAtLoginService.swift    # SMAppService.mainApp wrapper
 │       ├── GlobalHotKeyService.swift     # Sandboxed Carbon RegisterEventHotKey manager
 │       ├── SystemLifecycleMonitor.swift  # NSWorkspace sleep + NSApplication terminate observers
-│       └── WindowControllerHelper.swift  # NSWindow floating level, Spaces behavior, top-right placement
+│       └── WindowControllerHelper.swift  # NSWindow floating level, Spaces behavior, top-right placement & adjacent secondary-window placement
 ├── UI/
 │   ├── Main/                             # Timer UI
-│   │   ├── MainTimerView.swift           # Compact sticky pane: pin, task dropdown, elapsed time card, notes, controls, footer, collision banner
+│   │   ├── MainTimerView.swift           # Compact sticky pane: pin, activity dropdown, elapsed time card, notes, controls, footer, collision banner
 │   │   ├── TimerControlsView.swift       # Discard, Start/Pause/Resume, Stop & Log buttons
-│   │   └── ReportsFooterView.swift       # "Planner", "Today's Report", and "Past Reports" triggers
-│   ├── Tasks/                            # Task management UI
-│   │   ├── TaskDropdownView.swift        # HIG custom popover list with color dots, New Task… + inline Edit/Delete icons
-│   │   └── TaskEditorWindowView.swift    # Dedicated window for editing Task name and per-task color
+│   │   └── ReportsFooterView.swift       # "View Report" trigger for the currently displayed Planner day
+│   ├── Activities/                       # Activity management UI
+│   │   ├── ActivityDropdownView.swift    # HIG custom popover list with color dots, New Activity… + inline Edit/Delete icons
+│   │   └── ActivityEditorWindowView.swift# Dedicated window for editing Activity name and per-activity color
 │   ├── Planner/                          # Planner UI
-│   │   ├── PlannerWindowView.swift       # Full 24h (12am–12am) scrollable day view, auto-scroll to now, live clock line, collision prompt banner
+│   │   ├── PlannerWindowView.swift       # Full 24h (12am–12am) scrollable day view with back/forth day pager, live clock line, auto-return to Today
 │   │   ├── PlannerTimelineCanvasView.swift# Drag-to-create selection box, floating copy-snap overlay, keyboard shortcuts (⌘C/⌘V/Esc/Delete)
-│   │   ├── PomodoroBlockView.swift       # Tracked task block in task's current color, pause bands, live growth, edge resize, edit/delete actions
-│   │   ├── PomodoroSessionInspectorPopover.swift # Editable popover for tracked blocks: edit notes, reassign task, delete
+│   │   ├── PomodoroBlockView.swift       # Tracked activity block in activity's current color, pause bands, live growth, drag-move, edge resize, short-block hover pill, edit/delete
+│   │   ├── PomodoroSessionInspectorPopover.swift # Editable popover (activity, exact start/end times, notes, delete) & live details view
+│   │   ├── NewTrackedSessionSheet.swift  # Dedicated sheet for logging new timed Activity sessions directly on the calendar
+│   │   ├── TrackedSessionFormFields.swift# Shared Activity/Start/End/Notes form fields & overlap validator reused by popover and sheet
 │   │   └── ManualBlockView.swift         # Dashed less-vibrant block with resize handles, move drag, inline edit, copy/delete & context menu
 │   ├── Reports/                          # Shared Read-Only Reports UI
 │   │   ├── DayReportWindowView.swift     # Read-only standard window for Today's Report & any selected past date
 │   │   ├── MarkdownExportSheet.swift     # Sheet displaying LLM-ready copyable raw Markdown report
 │   │   ├── PastReportsCalendarView.swift # Lightweight month calendar highlighting days with tracked sessions or elapsed manual blocks
-│   │   └── SessionRowView.swift          # Read-only row rendering for tracked sessions (with pauses & task color) & Manual blocks
+│   │   └── SessionRowView.swift          # Read-only row rendering for tracked sessions (with pauses & activity color) & Manual blocks
 │   └── Settings/                         # Shared Preferences UI (3 tabs)
 │       ├── PreferencesView.swift         # Tabbed macOS Settings window (⌘,)
 │       ├── GeneralSettingsTab.swift      # Always on top, Launch at login
-│       ├── AppearanceSettingsTab.swift   # Pause color (default muted amber) & default new task color
+│       ├── AppearanceSettingsTab.swift   # Pause color (default muted amber) & default new activity color
 │       └── ShortcutsSettingsTab.swift    # Interactive shortcut recorder rows
 └── Resources/
     ├── Assets.xcassets
@@ -89,10 +93,10 @@ Grindstone/
 ### Shared Window Management & Persistence
 - **Window Scenes (`GrindstoneApp` & `WindowControllerHelper`):**
   - **Unified Main Window:** Combines `MainTimerView` (Timer controls on top), `PlannerWindowView` (24-hour timeline in the middle), and `ReportsFooterView` (bottom bar) in a single `Window` scene. Uses an `NSViewRepresentable` bridge to configure `.floating` level (or `.normal` when unpinned), `[.canJoinAllSpaces, .fullScreenAuxiliary]`, `isMovableByWindowBackground = false` (so Planner drags never move the window), and initial top-right screen placement.
-  - **Secondary Windows:** `TaskEditor`, `TodayReport`, `PastReports`, and `DayReport` use standard SwiftUI `Window` / `WindowGroup(id:for:)` scenes.
+  - **Secondary Windows:** `ActivityEditor` (`WindowGroup`), a single reusable `DayReport` (`Window`), `PastReports` (`Window`, opened from the **Reports** menu bar menu), and `Settings` all use `SecondaryWindowAccessor` (`SecondaryWindowPlacement`) to open adjacent to the main window (to its left when room allows, flipping to its right otherwise).
 - **Sandboxed Global Shortcuts (`GlobalHotKeyService`):** Uses `Carbon.HIToolbox`'s `RegisterEventHotKey` / `UnregisterEventHotKey` with zero polling CPU and no Accessibility permission required.
 - **Local SwiftData Persistence:**
-  - Three lightweight `@Model` types: `PomodoroTask` (retaining entity name for automatic SwiftData migration; now stores name + per-task `RGBAColor`), `FocusSession` (with `taskID`, `taskNameSnapshot`, `colorSnapshotData`, `pauseIntervalsData`, and legacy `phaseRawValue` default for seamless migration), and `ManualTimeBlock`.
+  - Three lightweight `@Model` types: `Activity` (typealias to `PomodoroTask` to retain SQLite table compatibility; stores name + per-activity `RGBAColor`), `FocusSession` (retaining `taskID`/`taskNameSnapshot` column names behind `activityID`/`activityNameSnapshot` accessors, plus `colorSnapshotData`, `pauseIntervalsData`, and legacy `phaseRawValue` default for zero-loss migration), and `ManualTimeBlock`.
   - Queries filter by date intervals on `startedAt` so Planner rendering, daily reports, and calendar highlighting only load relevant records.
 - **Unified Read-Only Reporting & LLM Export (`ReportAggregator` & `MarkdownReportFormatter`):**
   - Merges tracked `FocusSession` rows and elapsed `ManualTimeBlock` rows (`endedAt <= now`) chronologically.
@@ -103,24 +107,25 @@ Grindstone/
 ## 2. Timer Architecture
 
 ### Count-Up Stopwatch State Machine (`PomodoroTimerEngine`)
-- **State:** `selectedTask`, `runState` (`.paused` | `.running(segmentStartedAt: Date)`), `accumulatedElapsedSeconds: TimeInterval`, `activePeriodStartedAt: Date?`, `activePauseStartedAt: Date?`, `recordedPauseIntervals: [PauseInterval]`, `sessionNotes: String`.
-- **Minimum Logged Duration:** `minimumLoggableSeconds = 60` (1 minute). Stopping or switching tasks with active elapsed time `< 60s` discards the accidental start without creating a session.
+- **State:** `selectedActivity`, `runState` (`.paused` | `.running(segmentStartedAt: Date)`), `accumulatedElapsedSeconds: TimeInterval`, `activePeriodStartedAt: Date?`, `activePauseStartedAt: Date?`, `recordedPauseIntervals: [PauseInterval]`, `sessionNotes: String`.
+- **Minimum Logged Duration:** `minimumLoggableSeconds = 60` (1 minute). Stopping or switching activities with active elapsed time `< 60s` discards the accidental start without creating a session.
 - **Pause Interval Tracking:**
   - Entering `.paused` during an active session records `activePauseStartedAt = now`; resuming closes the interval into `recordedPauseIntervals`.
-  - Stopping or switching tasks closes any open pause interval at `now` and persists all intervals on the recorded session; **Discard** resets to `00:00` without logging while preserving draft notes.
+  - Stopping or switching activities closes any open pause interval at `now` and persists all intervals on the recorded session; **Discard** resets to `00:00` without logging while preserving draft notes.
 - **Live Growing Block Snapshot (`LiveTimerBlock`):**
-  - Exposes `liveBlock(at now: Date)` returning `taskID`, `taskName`, `startedAt`, `currentEnd: now`, `pauseIntervals` (including any in-progress pause up to `now`), `isPaused`, and `notes`.
+  - Exposes `liveBlock(at now: Date)` returning `activityID`, `activityName`, `startedAt`, `currentEnd: now`, `pauseIntervals` (including any in-progress pause up to `now`), `isPaused`, and `notes`.
 - **Dependency Injection:** Injects `DateProvider` (`() -> Date`) and side-effect callbacks (`onRecordSession`, `onTick`) so every transition is deterministically unit-testable.
 
 ---
 
 ## 3. Planner Architecture
 
-### Pure Timeline Assembly (`PlannerTimelineBuilder`)
-- Builds today's 24-hour (`00:00` – `24:00`) immutable block list from:
-  1. Persisted tracked `FocusSession` records for today — resolving each session's color dynamically from the current `TaskDescriptor` list (falling back to the session's color snapshot if the task was deleted) and carving out inline `.pause` bands.
-  2. Live growing block from `PomodoroTimerEngine` — spanning `[startedAt, now]` with live Pause bands (no future projection tail).
-  3. Persisted `ManualTimeBlock` records for today.
+### Pure Timeline Assembly (`PlannerTimelineBuilder`) & Day Pager (`PlannerDayHeader`)
+- Builds any selected day's 24-hour (`00:00` – `24:00`) immutable block list from:
+  1. Persisted tracked `FocusSession` records for the displayed day — resolving each session's color dynamically from the current `ActivityDescriptor` list (falling back to the session's color snapshot if the activity was deleted) and carving out inline `.pause` bands.
+  2. Live growing block from `PomodoroTimerEngine` (when viewing Today) — spanning `[startedAt, now]` with live Pause bands (no future projection tail).
+  3. Persisted `ManualTimeBlock` records for the displayed day.
+- `PlannerWindowView` provides `<` / `Today` (or `Now`) / `>` paging with preserved vertical scroll position, clears ephemeral selection/copy state on day change, and automatically snaps back to Today when the timer starts or midnight rolls over.
 
 ### Pure Collision, Snapping & Interactive Push Engine (`PlannerCollisionResolver`)
 - **5-Minute Grid & Non-Overlap Invariants:**

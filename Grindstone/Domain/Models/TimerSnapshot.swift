@@ -2,7 +2,7 @@ import Foundation
 
 /// Serializable paused count-up timer state persisted across app quit and relaunch.
 struct TimerSnapshot: Codable, Equatable, Sendable {
-    let taskID: UUID
+    let activityID: UUID
     let elapsedSeconds: TimeInterval
     let activeStartedAt: Date?
     let sessionNotes: String
@@ -11,7 +11,7 @@ struct TimerSnapshot: Codable, Equatable, Sendable {
     let savedAt: Date
 
     init(
-        taskID: UUID,
+        activityID: UUID,
         elapsedSeconds: TimeInterval,
         activeStartedAt: Date?,
         sessionNotes: String = "",
@@ -19,7 +19,7 @@ struct TimerSnapshot: Codable, Equatable, Sendable {
         activePauseStartedAt: Date? = nil,
         savedAt: Date
     ) {
-        self.taskID = taskID
+        self.activityID = activityID
         self.elapsedSeconds = max(0, elapsedSeconds)
         self.activeStartedAt = activeStartedAt
         self.sessionNotes = sessionNotes
@@ -29,7 +29,8 @@ struct TimerSnapshot: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case taskID
+        case activityID
+        case taskID // legacy fallback key
         case elapsedSeconds
         case elapsedFocusSeconds // legacy fallback key
         case activeStartedAt
@@ -42,7 +43,11 @@ struct TimerSnapshot: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.taskID = try container.decode(UUID.self, forKey: .taskID)
+        if let decodedActivityID = try container.decodeIfPresent(UUID.self, forKey: .activityID) {
+            self.activityID = decodedActivityID
+        } else {
+            self.activityID = try container.decode(UUID.self, forKey: .taskID)
+        }
         let elapsed = try container.decodeIfPresent(TimeInterval.self, forKey: .elapsedSeconds)
             ?? container.decodeIfPresent(TimeInterval.self, forKey: .elapsedFocusSeconds)
             ?? 0
@@ -57,7 +62,7 @@ struct TimerSnapshot: Codable, Equatable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(taskID, forKey: .taskID)
+        try container.encode(activityID, forKey: .activityID)
         try container.encode(elapsedSeconds, forKey: .elapsedSeconds)
         try container.encodeIfPresent(activeStartedAt, forKey: .activeStartedAt)
         try container.encode(sessionNotes, forKey: .sessionNotes)

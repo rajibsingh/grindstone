@@ -14,6 +14,24 @@ struct PushResolutionResult: Equatable, Sendable {
     }
 }
 
+enum EditedRangeValidationError: Error, Equatable, Sendable {
+    case endBeforeMinimumDuration(minimumSeconds: Int)
+    case outOfDayBounds
+    case overlapsExistingBlock
+
+    var message: String {
+        switch self {
+        case .endBeforeMinimumDuration(let seconds):
+            let mins = max(1, seconds / 60)
+            return "End time must be at least \(mins) minute\(mins == 1 ? "" : "s") after start time."
+        case .outOfDayBounds:
+            return "Time range must stay within this day."
+        case .overlapsExistingBlock:
+            return "This time range overlaps another block on the timeline."
+        }
+    }
+}
+
 /// Pure geometry, 5-minute snapping, non-overlap clamping, floating copy placement,
 /// 1-minute advance collision detection, and incremental push-forward / midnight-split resolver.
 enum PlannerCollisionResolver {
@@ -81,27 +99,33 @@ enum PlannerCollisionResolver {
         let snappedAnchor = min(gap.end, max(gap.start, snapToGrid(anchor, dayStart: dayStart, dayEnd: dayEnd)))
         let snappedCurrent = min(gap.end, max(gap.start, snapToGrid(current, dayStart: dayStart, dayEnd: dayEnd)))
 
-        var start = min(snappedAnchor, snappedCurrent)
-        var end = max(snappedAnchor, snappedCurrent)
+        return enforcedMinimumRange(
+            start: min(snappedAnchor, snappedCurrent),
+            end: max(snappedAnchor, snappedCurrent),
+            expandingForward: current >= anchor,
+            within: gap
+        )
+    }
 
-        if end.timeIntervalSince(start) < minimumBlockDuration {
-            if current >= anchor {
-                end = min(gap.end, start.addingTimeInterval(minimumBlockDuration))
-                if end.timeIntervalSince(start) < minimumBlockDuration {
-                    start = max(gap.start, end.addingTimeInterval(-minimumBlockDuration))
-                }
+    private static func enforcedMinimumRange(
+        start: Date,
+        end: Date,
+        expandingForward: Bool,
+        within gap: TimeRange
+    ) -> TimeRange? {
+        var s = start
+        var e = end
+        if e.timeIntervalSince(s) < minimumBlockDuration {
+            if expandingForward {
+                e = min(gap.end, s.addingTimeInterval(minimumBlockDuration))
+                s = min(s, max(gap.start, e.addingTimeInterval(-minimumBlockDuration)))
             } else {
-                start = max(gap.start, end.addingTimeInterval(-minimumBlockDuration))
-                if end.timeIntervalSince(start) < minimumBlockDuration {
-                    end = min(gap.end, start.addingTimeInterval(minimumBlockDuration))
-                }
+                s = max(gap.start, e.addingTimeInterval(-minimumBlockDuration))
+                e = max(e, min(gap.end, s.addingTimeInterval(minimumBlockDuration)))
             }
         }
-
-        guard end.timeIntervalSince(start) >= minimumBlockDuration else {
-            return nil
-        }
-        return TimeRange(start: start, end: end)
+        guard e.timeIntervalSince(s) >= minimumBlockDuration else { return nil }
+        return TimeRange(start: s, end: e)
     }
 
     /// Resolves resizing a block's top or bottom edge, snapped to 5-minute increments
@@ -138,16 +162,17 @@ enum PlannerCollisionResolver {
         }
     }
 
-    /// Resolves moving an existing manual block to `proposedStart`, snapping to 5-minute increments
+    /// Resolves moving an existing block (manual or tracked) to `proposedStart`, snapping to 5-minute increments
     /// and ensuring it lands cleanly inside an open gap ≥ its duration without overlapping any block.
     static func clampedMoveRange(
         duration: TimeInterval,
         proposedStart: Date,
         occupied: [TimeRange],
         dayStart: Date,
-        dayEnd: Date
+        dayEnd: Date,
+        minimumDuration: TimeInterval = minimumBlockDuration
     ) -> TimeRange? {
-        guard duration >= minimumBlockDuration else { return nil }
+        guard duration >= minimumDuration else { return nil }
         let gaps = openGaps(occupied: occupied, dayStart: dayStart, dayEnd: dayEnd)
             .filter { $0.duration >= duration }
         guard !gaps.isEmpty else { return nil }
@@ -171,6 +196,59 @@ enum PlannerCollisionResolver {
         }
 
         return bestRange
+    }
+
+    /// Validates an explicitly entered start/end time range (from time pickers) against
+    /// day boundaries, minimum duration, and non-overlap invariants.
+    static func validateEditedRange(
+        start: Date,
+        end: Date,
+        occupied: [TimeRange],
+        dayStart: Date,
+        dayEnd: Date,
+        minimumDuration: TimeInterval = minimumTrackedResizeDuration
+    ) -> Result<TimeRange, EditedRangeValidationError> {
+        guard start >= dayStart && end <= dayEnd else {
+            return .failure(.outOfDayBounds)
+        }
+        guard end.timeIntervalSince(start) >= minimumDuration else {
+            return .failure(.endBeforeMinimumDuration(minimumSeconds: Int(minimumDuration)))
+        }
+        let candidate = TimeRange(start: start, end: end)
+        if occupied.contains(where: { $0.intersects(candidate) }) {
+            return .failure(.overlapsExistingBlock)
+        }
+        return .success(candidate)
+    }
+
+    /// Finds a sensible default open time range on `[dayStart, dayEnd]` near `preferredStart`
+    /// for creating a new timed session directly on the Planner timeline.
+    static func suggestedOpenRange(
+        preferredStart: Date,
+        preferredDuration: TimeInterval = 30 * 60,
+        occupied: [TimeRange],
+        dayStart: Date,
+        dayEnd: Date,
+        minimumDuration: TimeInterval = minimumTrackedResizeDuration
+    ) -> TimeRange? {
+        let gaps = openGaps(occupied: occupied, dayStart: dayStart, dayEnd: dayEnd)
+            .filter { $0.duration >= minimumDuration }
+        guard !gaps.isEmpty else { return nil }
+
+        let snappedPreferred = snapToGrid(preferredStart, dayStart: dayStart, dayEnd: dayEnd)
+        let chosenGap = gaps.first(where: { snappedPreferred >= $0.start && snappedPreferred < $0.end })
+            ?? gaps.min(by: {
+                let d0 = min(abs($0.start.timeIntervalSince(snappedPreferred)), abs($0.end.timeIntervalSince(snappedPreferred)))
+                let d1 = min(abs($1.start.timeIntervalSince(snappedPreferred)), abs($1.end.timeIntervalSince(snappedPreferred)))
+                return d0 < d1
+            })!
+
+        let start = min(
+            max(chosenGap.start, snappedPreferred),
+            chosenGap.end.addingTimeInterval(-minimumDuration)
+        )
+        let end = min(chosenGap.end, start.addingTimeInterval(preferredDuration))
+        return TimeRange(start: start, end: end)
     }
 
     /// Resolves snap placement for a floating copied block at `cursorTime`.
@@ -231,60 +309,21 @@ enum PlannerCollisionResolver {
         let sorted = manualBlocks.sorted { $0.startedAt < $1.startedAt }
         var updatedBlocks: [ManualTimeBlockRecord] = []
         var createdNextDayBlocks: [ManualTimeBlockRecord] = []
-
         var pushFloor: Date?
 
         for block in sorted {
-            let blockRange = TimeRange(start: block.startedAt, end: block.endedAt)
-            let collides = blockRange.intersects(activeRange)
-
-            let requiredStart: Date?
-            if let floor = pushFloor {
-                if block.startedAt < floor {
-                    requiredStart = floor
-                } else if collides {
-                    requiredStart = max(floor, activeRange.end)
-                } else {
-                    break
-                }
-            } else if collides {
-                requiredStart = activeRange.end
-            } else {
-                requiredStart = nil
+            guard let newStart = requiredPushStart(for: block, activeRange: activeRange, pushFloor: pushFloor) else {
+                if pushFloor != nil { break }
+                continue
             }
 
-            guard let newStart = requiredStart else { continue }
-
-            let duration = block.durationInterval
-            let newEnd = newStart.addingTimeInterval(duration)
+            let newEnd = newStart.addingTimeInterval(block.durationInterval)
             pushFloor = newEnd
 
-            if newStart < dayEnd && newEnd > dayEnd {
-                let todayPart = ManualTimeBlockRecord(
-                    id: block.id,
-                    title: block.title,
-                    startedAt: newStart,
-                    endedAt: dayEnd,
-                    createdAt: block.createdAt
-                )
-                let tomorrowPart = ManualTimeBlockRecord(
-                    id: UUID(),
-                    title: block.title,
-                    startedAt: dayEnd,
-                    endedAt: newEnd,
-                    createdAt: block.createdAt
-                )
-                updatedBlocks.append(todayPart)
-                createdNextDayBlocks.append(tomorrowPart)
-            } else {
-                let moved = ManualTimeBlockRecord(
-                    id: block.id,
-                    title: block.title,
-                    startedAt: newStart,
-                    endedAt: newEnd,
-                    createdAt: block.createdAt
-                )
-                updatedBlocks.append(moved)
+            let split = splitIfCrossingMidnight(block: block, newStart: newStart, newEnd: newEnd, dayEnd: dayEnd)
+            updatedBlocks.append(split.updated)
+            if let overflow = split.nextDayOverflow {
+                createdNextDayBlocks.append(overflow)
             }
         }
 
@@ -292,5 +331,52 @@ enum PlannerCollisionResolver {
             updatedBlocks: updatedBlocks,
             createdNextDayBlocks: createdNextDayBlocks
         )
+    }
+
+    private static func requiredPushStart(
+        for block: ManualTimeBlockRecord,
+        activeRange: TimeRange,
+        pushFloor: Date?
+    ) -> Date? {
+        let collides = block.timeRange.intersects(activeRange)
+        if let floor = pushFloor {
+            if block.startedAt < floor { return floor }
+            return collides ? max(floor, activeRange.end) : nil
+        }
+        return collides ? activeRange.end : nil
+    }
+
+    private static func splitIfCrossingMidnight(
+        block: ManualTimeBlockRecord,
+        newStart: Date,
+        newEnd: Date,
+        dayEnd: Date
+    ) -> (updated: ManualTimeBlockRecord, nextDayOverflow: ManualTimeBlockRecord?) {
+        guard newStart < dayEnd && newEnd > dayEnd else {
+            let moved = ManualTimeBlockRecord(
+                id: block.id,
+                title: block.title,
+                startedAt: newStart,
+                endedAt: newEnd,
+                createdAt: block.createdAt
+            )
+            return (moved, nil)
+        }
+
+        let todayPart = ManualTimeBlockRecord(
+            id: block.id,
+            title: block.title,
+            startedAt: newStart,
+            endedAt: dayEnd,
+            createdAt: block.createdAt
+        )
+        let tomorrowPart = ManualTimeBlockRecord(
+            id: UUID(),
+            title: block.title,
+            startedAt: dayEnd,
+            endedAt: newEnd,
+            createdAt: block.createdAt
+        )
+        return (todayPart, tomorrowPart)
     }
 }

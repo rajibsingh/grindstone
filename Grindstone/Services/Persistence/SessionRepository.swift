@@ -12,8 +12,9 @@ final class SessionRepository {
     @discardableResult
     func record(
         id: UUID = UUID(),
-        taskID: UUID? = nil,
-        taskNameSnapshot: String,
+        activityID: UUID? = nil,
+        activityNameSnapshot: String,
+        areaNameSnapshot: String? = nil,
         colorSnapshotRGBA: RGBAColor = .defaultFocusBlue,
         startedAt: Date,
         endedAt: Date,
@@ -23,8 +24,9 @@ final class SessionRepository {
     ) -> FocusSession {
         let session = FocusSession(
             id: id,
-            taskID: taskID,
-            taskNameSnapshot: taskNameSnapshot,
+            activityID: activityID,
+            activityNameSnapshot: activityNameSnapshot,
+            areaNameSnapshot: areaNameSnapshot,
             colorSnapshotRGBA: colorSnapshotRGBA,
             startedAt: startedAt,
             endedAt: endedAt,
@@ -67,24 +69,45 @@ final class SessionRepository {
 
     func updateSession(
         id: UUID,
-        taskID: UUID?,
-        taskNameSnapshot: String,
+        activityID: UUID?,
+        activityNameSnapshot: String,
+        areaNameSnapshot: String? = nil,
         colorSnapshotRGBA: RGBAColor,
         notes: String
     ) {
         guard let session = session(byID: id) else { return }
-        session.taskID = taskID
-        session.taskNameSnapshot = taskNameSnapshot
+        session.activityID = activityID
+        session.activityNameSnapshot = activityNameSnapshot
+        if let areaNameSnapshot {
+            session.areaNameSnapshot = areaNameSnapshot
+        }
         session.colorSnapshotRGBA = colorSnapshotRGBA
         session.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         saveContext()
     }
 
-    /// Updates a recorded session's start/end bounds (from Planner edge resizing),
-    /// clipping any pause intervals to the new range and recalculating active duration.
-    func updateSessionTimeRange(id: UUID, startedAt: Date, endedAt: Date) {
+    /// Updates a recorded session's start/end bounds (from Planner edge resizing, drag-moving,
+    /// or explicit start/end time edits), shifting or clipping any pause intervals and recalculating active duration.
+    func updateSessionTimeRange(
+        id: UUID,
+        startedAt: Date,
+        endedAt: Date,
+        shiftPauses: Bool = false
+    ) {
         guard let session = session(byID: id), endedAt > startedAt else { return }
-        let clippedPauses = session.pauseIntervals.clipped(from: startedAt, to: endedAt)
+        let sourcePauses: [PauseInterval]
+        if shiftPauses {
+            let delta = startedAt.timeIntervalSince(session.startedAt)
+            sourcePauses = session.pauseIntervals.map {
+                PauseInterval(
+                    startedAt: $0.startedAt.addingTimeInterval(delta),
+                    endedAt: $0.endedAt.addingTimeInterval(delta)
+                )
+            }
+        } else {
+            sourcePauses = session.pauseIntervals
+        }
+        let clippedPauses = sourcePauses.clipped(from: startedAt, to: endedAt)
         let wallClock = max(0, Int(endedAt.timeIntervalSince(startedAt).rounded()))
         let paused = clippedPauses.reduce(0) { $0 + $1.durationSeconds }
         session.startedAt = startedAt

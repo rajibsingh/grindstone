@@ -7,6 +7,7 @@ struct MarkdownExportSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editableText: String = ""
     @State private var didCopy = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -59,6 +60,10 @@ struct MarkdownExportSheet: View {
         .onAppear {
             editableText = markdown
         }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
     }
 
     private func copyToClipboard() {
@@ -66,8 +71,10 @@ struct MarkdownExportSheet: View {
         NSPasteboard.general.setString(editableText, forType: .string)
         didCopy = true
 
-        Task {
+        copyResetTask?.cancel()
+        copyResetTask = Task {
             try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
             didCopy = false
         }
     }

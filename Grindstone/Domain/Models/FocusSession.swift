@@ -5,8 +5,9 @@ import SwiftUI
 /// Immutable, value-type representation of a recorded tracked session for the Planner, Reports, and testing.
 struct FocusSessionRecord: Identifiable, Equatable, Hashable, Sendable {
     let id: UUID
-    let taskID: UUID?
-    let taskNameSnapshot: String
+    let activityID: UUID?
+    let activityNameSnapshot: String
+    let areaNameSnapshot: String?
     let colorSnapshotRGBA: RGBAColor
     let startedAt: Date
     let endedAt: Date
@@ -17,8 +18,9 @@ struct FocusSessionRecord: Identifiable, Equatable, Hashable, Sendable {
 
     init(
         id: UUID = UUID(),
-        taskID: UUID? = nil,
-        taskNameSnapshot: String,
+        activityID: UUID? = nil,
+        activityNameSnapshot: String,
+        areaNameSnapshot: String? = nil,
         colorSnapshotRGBA: RGBAColor = .defaultFocusBlue,
         startedAt: Date,
         endedAt: Date,
@@ -28,8 +30,9 @@ struct FocusSessionRecord: Identifiable, Equatable, Hashable, Sendable {
         isLegacyRest: Bool = false
     ) {
         self.id = id
-        self.taskID = taskID
-        self.taskNameSnapshot = taskNameSnapshot
+        self.activityID = activityID
+        self.activityNameSnapshot = activityNameSnapshot
+        self.areaNameSnapshot = areaNameSnapshot
         self.colorSnapshotRGBA = colorSnapshotRGBA
         self.startedAt = startedAt
         self.endedAt = max(startedAt, endedAt)
@@ -43,29 +46,39 @@ struct FocusSessionRecord: Identifiable, Equatable, Hashable, Sendable {
         pauseIntervals.reduce(0) { $0 + $1.durationSeconds }
     }
 
-    /// Dynamically reflects the associated Task's current color if the task still exists,
-    /// falling back to the saved color snapshot if the task was deleted.
-    func resolvedColorRGBA(tasksByID: [UUID: TaskDescriptor]) -> RGBAColor {
-        if let taskID, let task = tasksByID[taskID] {
-            return task.colorRGBA
+    /// Dynamically reflects the associated Activity's current color if the activity still exists,
+    /// falling back to the saved color snapshot if the activity was deleted.
+    func resolvedColorRGBA(activitiesByID: [UUID: ActivityDescriptor]) -> RGBAColor {
+        if let activityID, let activity = activitiesByID[activityID] {
+            return activity.colorRGBA
         }
         return colorSnapshotRGBA
     }
 
-    func resolvedColor(tasksByID: [UUID: TaskDescriptor]) -> Color {
-        resolvedColorRGBA(tasksByID: tasksByID).color
+    func resolvedColor(activitiesByID: [UUID: ActivityDescriptor]) -> Color {
+        resolvedColorRGBA(activitiesByID: activitiesByID).color
+    }
+
+    /// Dynamically reflects the associated Activity's current Area name if the activity still exists,
+    /// falling back to the saved area snapshot if the activity was deleted.
+    func resolvedAreaName(activitiesByID: [UUID: ActivityDescriptor]) -> String? {
+        if let activityID, let activity = activitiesByID[activityID] {
+            return activity.areaName
+        }
+        return areaNameSnapshot
     }
 }
 
 /// Persisted tracked work session.
-/// Stores `taskID` (for dynamic color reflection) plus `taskNameSnapshot` & `colorSnapshotData`
-/// so deleting a task never corrupts historical reports. Legacy Pomodoro fields retain defaults
-/// for automatic SwiftData lightweight migration.
+/// Persisted column names `taskID` / `taskNameSnapshot` are retained on the SwiftData `@Model`
+/// for zero-loss lightweight compatibility with existing stores, while exposing `activityID` and
+/// `activityNameSnapshot` to the rest of the codebase.
 @Model
 final class FocusSession {
     var id: UUID
     var taskID: UUID? = nil
     var taskNameSnapshot: String
+    var areaNameSnapshot: String? = nil
     var colorSnapshotData: Data? = nil
     var phaseRawValue: String = "focus"
     var startedAt: Date
@@ -79,8 +92,9 @@ final class FocusSession {
 
     init(
         id: UUID = UUID(),
-        taskID: UUID? = nil,
-        taskNameSnapshot: String,
+        activityID: UUID? = nil,
+        activityNameSnapshot: String,
+        areaNameSnapshot: String? = nil,
         colorSnapshotRGBA: RGBAColor = .defaultFocusBlue,
         startedAt: Date,
         endedAt: Date,
@@ -89,8 +103,9 @@ final class FocusSession {
         pauseIntervals: [PauseInterval] = []
     ) {
         self.id = id
-        self.taskID = taskID
-        self.taskNameSnapshot = taskNameSnapshot
+        self.taskID = activityID
+        self.taskNameSnapshot = activityNameSnapshot
+        self.areaNameSnapshot = areaNameSnapshot
         self.colorSnapshotData = JSONCodec.encode(colorSnapshotRGBA)
         self.phaseRawValue = "focus"
         self.startedAt = startedAt
@@ -102,6 +117,16 @@ final class FocusSession {
         let significantPauses = pauseIntervals.significant
         self.pauseIntervalsData = significantPauses.isEmpty ? nil : JSONCodec.encode(significantPauses)
         self.linkedFocusSessionID = nil
+    }
+
+    var activityID: UUID? {
+        get { taskID }
+        set { taskID = newValue }
+    }
+
+    var activityNameSnapshot: String {
+        get { taskNameSnapshot }
+        set { taskNameSnapshot = newValue }
     }
 
     var isLegacyRest: Bool {
@@ -135,8 +160,9 @@ final class FocusSession {
     var record: FocusSessionRecord {
         FocusSessionRecord(
             id: id,
-            taskID: taskID,
-            taskNameSnapshot: taskNameSnapshot,
+            activityID: activityID,
+            activityNameSnapshot: activityNameSnapshot,
+            areaNameSnapshot: areaNameSnapshot,
             colorSnapshotRGBA: colorSnapshotRGBA,
             startedAt: startedAt,
             endedAt: endedAt,

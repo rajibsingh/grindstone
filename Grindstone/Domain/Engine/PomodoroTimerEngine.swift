@@ -2,8 +2,9 @@ import Foundation
 
 struct CompletedSessionPayload: Equatable, Sendable {
     let id: UUID
-    let taskID: UUID
-    let taskNameSnapshot: String
+    let activityID: UUID
+    let activityNameSnapshot: String
+    let areaNameSnapshot: String?
     let colorSnapshotRGBA: RGBAColor
     let startedAt: Date
     let endedAt: Date
@@ -13,8 +14,9 @@ struct CompletedSessionPayload: Equatable, Sendable {
 
     init(
         id: UUID = UUID(),
-        taskID: UUID,
-        taskNameSnapshot: String,
+        activityID: UUID,
+        activityNameSnapshot: String,
+        areaNameSnapshot: String? = nil,
         colorSnapshotRGBA: RGBAColor,
         startedAt: Date,
         endedAt: Date,
@@ -23,8 +25,9 @@ struct CompletedSessionPayload: Equatable, Sendable {
         pauseIntervals: [PauseInterval] = []
     ) {
         self.id = id
-        self.taskID = taskID
-        self.taskNameSnapshot = taskNameSnapshot
+        self.activityID = activityID
+        self.activityNameSnapshot = activityNameSnapshot
+        self.areaNameSnapshot = areaNameSnapshot
         self.colorSnapshotRGBA = colorSnapshotRGBA
         self.startedAt = startedAt
         self.endedAt = max(startedAt, endedAt)
@@ -37,8 +40,8 @@ struct CompletedSessionPayload: Equatable, Sendable {
 /// Snapshot of a currently active (running or mid-session paused) count-up timer block
 /// that grows downward from `startedAt` to `now` on the Planner timeline.
 struct LiveTimerBlock: Equatable, Sendable {
-    let taskID: UUID
-    let taskName: String
+    let activityID: UUID
+    let activityName: String
     let colorRGBA: RGBAColor
     let startedAt: Date
     let currentEnd: Date
@@ -64,7 +67,7 @@ final class PomodoroTimerEngine {
         }
     }
 
-    private(set) var selectedTask: TaskDescriptor?
+    private(set) var selectedActivity: ActivityDescriptor?
     private(set) var runState: RunState = .paused
     private(set) var elapsedSeconds: TimeInterval = 0
     private(set) var activePeriodStartedAt: Date?
@@ -137,7 +140,7 @@ final class PomodoroTimerEngine {
     /// Returns the live growing block for the Planner timeline if a session has been started
     /// (running or paused mid-session). Returns `nil` when idle before Start.
     func liveBlock(at now: Date? = nil) -> LiveTimerBlock? {
-        guard let task = selectedTask, let startedAt = activePeriodStartedAt else {
+        guard let activity = selectedActivity, let startedAt = activePeriodStartedAt else {
             return nil
         }
 
@@ -152,9 +155,9 @@ final class PomodoroTimerEngine {
         }
 
         return LiveTimerBlock(
-            taskID: task.id,
-            taskName: task.name,
-            colorRGBA: task.colorRGBA,
+            activityID: activity.id,
+            activityName: activity.name,
+            colorRGBA: activity.colorRGBA,
             startedAt: startedAt,
             currentEnd: max(startedAt, currentTime),
             pauseIntervals: pauses,
@@ -163,48 +166,48 @@ final class PomodoroTimerEngine {
         )
     }
 
-    // MARK: - Bootstrap & Task Lifecycle
+    // MARK: - Bootstrap & Activity Lifecycle
 
-    func bootstrap(with tasks: [TaskDescriptor]) {
+    func bootstrap(with activities: [ActivityDescriptor]) {
         if let snapshot = snapshotStore.load(),
-           let matchedTask = tasks.first(where: { $0.id == snapshot.taskID }) {
-            restore(snapshot: snapshot, task: matchedTask)
+           let matchedActivity = activities.first(where: { $0.id == snapshot.activityID }) {
+            restore(snapshot: snapshot, activity: matchedActivity)
             return
         }
 
-        if let first = tasks.first {
-            loadTaskFresh(first)
+        if let first = activities.first {
+            loadActivityFresh(first)
         } else {
-            clearSelectedTask()
+            clearSelectedActivity()
         }
     }
 
-    /// Switching tasks stops & logs the current task if elapsed >= 1 minute,
-    /// then loads the newly selected task paused at 00:00 (does NOT auto-start).
-    func selectTask(_ task: TaskDescriptor) {
-        if selectedTask?.id == task.id {
+    /// Switching activities stops & logs the current activity if elapsed >= 1 minute,
+    /// then loads the newly selected activity paused at 00:00 (does NOT auto-start).
+    func selectActivity(_ activity: ActivityDescriptor) {
+        if selectedActivity?.id == activity.id {
             return
         }
         if hasActiveSession {
             stopAndLog()
         }
-        loadTaskFresh(task)
+        loadActivityFresh(activity)
         persistSnapshot()
     }
 
-    func handleTaskUpdated(_ updated: TaskDescriptor) {
-        guard selectedTask?.id == updated.id else { return }
-        selectedTask = updated
+    func handleActivityUpdated(_ updated: ActivityDescriptor) {
+        guard selectedActivity?.id == updated.id else { return }
+        selectedActivity = updated
     }
 
-    func handleTaskDeleted(id: UUID, remainingTasks: [TaskDescriptor]) {
-        guard selectedTask?.id == id else { return }
+    func handleActivityDeleted(id: UUID, remainingActivities: [ActivityDescriptor]) {
+        guard selectedActivity?.id == id else { return }
         stopTickLoop()
-        if let replacement = remainingTasks.first {
-            loadTaskFresh(replacement)
+        if let replacement = remainingActivities.first {
+            loadActivityFresh(replacement)
             persistSnapshot()
         } else {
-            clearSelectedTask()
+            clearSelectedActivity()
             snapshotStore.clear()
         }
     }
@@ -220,7 +223,7 @@ final class PomodoroTimerEngine {
     }
 
     func play() {
-        guard selectedTask != nil else { return }
+        guard selectedActivity != nil else { return }
         guard !isRunning else { return }
 
         let now = nowProvider()
@@ -256,14 +259,9 @@ final class PomodoroTimerEngine {
 
     /// Discards the current active session without logging, resetting to 00:00 while preserving draft notes.
     func discardSession() {
-        guard selectedTask != nil else { return }
+        guard selectedActivity != nil else { return }
         stopTickLoop()
-        runState = .paused
-        accumulatedBeforeCurrentSegment = 0
-        elapsedSeconds = 0
-        activePeriodStartedAt = nil
-        activePauseStartedAt = nil
-        recordedPauseIntervals = []
+        resetSessionState(clearNotes: false)
         persistSnapshot()
     }
 
@@ -272,54 +270,36 @@ final class PomodoroTimerEngine {
     /// Optionally caps `endedAt` (e.g., when stopping cleanly before a scheduled manual block).
     @discardableResult
     func stopAndLog(cappedAt capDate: Date? = nil) -> Bool {
-        guard let task = selectedTask else { return false }
+        guard let activity = selectedActivity else { return false }
         let now = nowProvider()
         syncLiveElapsedIfRunning(at: now)
         stopTickLoop()
-        runState = .paused
 
         let effectiveEnd = capDate.map { min(now, $0) } ?? now
         let startedAt = activePeriodStartedAt ?? effectiveEnd.addingTimeInterval(-elapsedSeconds)
+        let resolved = resolvedElapsedAndPauses(
+            startedAt: startedAt,
+            endedAt: effectiveEnd,
+            wasCappedEarlier: capDate.map { $0 < now } ?? false
+        )
 
-        var pauses = recordedPauseIntervals
-        if let pauseStart = activePauseStartedAt, effectiveEnd > pauseStart {
-            pauses.append(PauseInterval(startedAt: pauseStart, endedAt: effectiveEnd))
-        }
-        let clippedPauses = pauses.clipped(from: startedAt, to: effectiveEnd)
-
-        let effectiveElapsed: TimeInterval
-        if let capDate, capDate < now {
-            let wallClock = max(0, effectiveEnd.timeIntervalSince(startedAt))
-            let pausedTime = clippedPauses.reduce(0.0) { $0 + $1.endedAt.timeIntervalSince($1.startedAt) }
-            effectiveElapsed = max(0, wallClock - pausedTime)
-        } else {
-            effectiveElapsed = elapsedSeconds
-        }
-
-        let didLog: Bool
-        if effectiveElapsed >= Self.minimumLoggableSeconds && effectiveEnd > startedAt {
+        let didLog = resolved.elapsed >= Self.minimumLoggableSeconds && effectiveEnd > startedAt
+        if didLog {
             let payload = CompletedSessionPayload(
-                taskID: task.id,
-                taskNameSnapshot: task.name,
-                colorSnapshotRGBA: task.colorRGBA,
+                activityID: activity.id,
+                activityNameSnapshot: activity.name,
+                areaNameSnapshot: activity.areaName,
+                colorSnapshotRGBA: activity.colorRGBA,
                 startedAt: startedAt,
                 endedAt: effectiveEnd,
-                durationSeconds: Int(effectiveElapsed.rounded()),
+                durationSeconds: Int(resolved.elapsed.rounded()),
                 notes: trimmedSessionNotes,
-                pauseIntervals: clippedPauses
+                pauseIntervals: resolved.pauses
             )
             onRecordSession?(payload)
-            didLog = true
-        } else {
-            didLog = false
         }
 
-        accumulatedBeforeCurrentSegment = 0
-        elapsedSeconds = 0
-        activePeriodStartedAt = nil
-        activePauseStartedAt = nil
-        recordedPauseIntervals = []
-        sessionNotes = ""
+        resetSessionState(clearNotes: true)
         persistSnapshot()
         return didLog
     }
@@ -350,7 +330,7 @@ final class PomodoroTimerEngine {
     // MARK: - Snapshot Persistence
 
     func makeSnapshot() -> TimerSnapshot? {
-        guard let task = selectedTask else { return nil }
+        guard let activity = selectedActivity else { return nil }
         let now = nowProvider()
         let currentElapsed: TimeInterval
         if case .running(let segmentStartedAt) = runState {
@@ -359,7 +339,7 @@ final class PomodoroTimerEngine {
             currentElapsed = elapsedSeconds
         }
         return TimerSnapshot(
-            taskID: task.id,
+            activityID: activity.id,
             elapsedSeconds: currentElapsed,
             activeStartedAt: activePeriodStartedAt,
             sessionNotes: sessionNotes,
@@ -380,30 +360,48 @@ final class PomodoroTimerEngine {
         sessionNotes.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func loadTaskFresh(_ task: TaskDescriptor) {
-        selectedTask = task
+    private func resolvedElapsedAndPauses(
+        startedAt: Date,
+        endedAt: Date,
+        wasCappedEarlier: Bool
+    ) -> (elapsed: TimeInterval, pauses: [PauseInterval]) {
+        var pauses = recordedPauseIntervals
+        if let pauseStart = activePauseStartedAt, endedAt > pauseStart {
+            pauses.append(PauseInterval(startedAt: pauseStart, endedAt: endedAt))
+        }
+        let clippedPauses = pauses.clipped(from: startedAt, to: endedAt)
+        guard wasCappedEarlier else {
+            return (elapsedSeconds, clippedPauses)
+        }
+        let wallClock = max(0, endedAt.timeIntervalSince(startedAt))
+        let pausedTime = clippedPauses.reduce(0.0) { $0 + $1.endedAt.timeIntervalSince($1.startedAt) }
+        return (max(0, wallClock - pausedTime), clippedPauses)
+    }
+
+    private func resetSessionState(clearNotes: Bool) {
         runState = .paused
         accumulatedBeforeCurrentSegment = 0
         elapsedSeconds = 0
         activePeriodStartedAt = nil
         activePauseStartedAt = nil
         recordedPauseIntervals = []
-        sessionNotes = ""
+        if clearNotes {
+            sessionNotes = ""
+        }
     }
 
-    private func clearSelectedTask() {
-        selectedTask = nil
-        runState = .paused
-        accumulatedBeforeCurrentSegment = 0
-        elapsedSeconds = 0
-        activePeriodStartedAt = nil
-        activePauseStartedAt = nil
-        recordedPauseIntervals = []
-        sessionNotes = ""
+    private func loadActivityFresh(_ activity: ActivityDescriptor) {
+        selectedActivity = activity
+        resetSessionState(clearNotes: true)
     }
 
-    private func restore(snapshot: TimerSnapshot, task: TaskDescriptor) {
-        selectedTask = task
+    private func clearSelectedActivity() {
+        selectedActivity = nil
+        resetSessionState(clearNotes: true)
+    }
+
+    private func restore(snapshot: TimerSnapshot, activity: ActivityDescriptor) {
+        selectedActivity = activity
         runState = .paused
         accumulatedBeforeCurrentSegment = snapshot.elapsedSeconds
         elapsedSeconds = snapshot.elapsedSeconds

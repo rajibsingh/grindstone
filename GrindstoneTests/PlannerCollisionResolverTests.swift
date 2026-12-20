@@ -247,4 +247,67 @@ struct PlannerCollisionResolverTests {
         #expect(result.createdNextDayBlocks[0].startedAt == dayEnd)
         #expect(result.createdNextDayBlocks[0].endedAt == date(hour: 0, minute: 15, day: 17))
     }
+
+    @Test("Validates explicit Start/End time edits against day bounds, minimum duration, and overlaps")
+    func validatesExplicitEditedRange() {
+        let occupied = [
+            TimeRange(start: date(hour: 10, minute: 0), end: date(hour: 10, minute: 30))
+        ]
+
+        let tooShort = PlannerCollisionResolver.validateEditedRange(
+            start: date(hour: 9, minute: 0),
+            end: date(hour: 9, minute: 0, second: 30),
+            occupied: occupied,
+            dayStart: dayStart,
+            dayEnd: dayEnd
+        )
+        #expect(tooShort == .failure(.endBeforeMinimumDuration(minimumSeconds: 60)))
+
+        let overlapping = PlannerCollisionResolver.validateEditedRange(
+            start: date(hour: 9, minute: 45),
+            end: date(hour: 10, minute: 15),
+            occupied: occupied,
+            dayStart: dayStart,
+            dayEnd: dayEnd
+        )
+        #expect(overlapping == .failure(.overlapsExistingBlock))
+
+        let valid = PlannerCollisionResolver.validateEditedRange(
+            start: date(hour: 9, minute: 12),
+            end: date(hour: 9, minute: 57),
+            occupied: occupied,
+            dayStart: dayStart,
+            dayEnd: dayEnd
+        )
+        #expect(valid == .success(TimeRange(start: date(hour: 9, minute: 12), end: date(hour: 9, minute: 57))))
+    }
+
+    @Test("Allows moving short timed entries >= 1 minute and finds open slots for new timed sessions")
+    func movesShortTimedSessionsAndSuggestsOpenSlots() {
+        let occupied = [
+            TimeRange(start: date(hour: 9, minute: 0), end: date(hour: 9, minute: 30)),
+            TimeRange(start: date(hour: 9, minute: 45), end: date(hour: 10, minute: 0))
+        ]
+
+        // 2-minute timed session moves cleanly into open slot
+        let moved = PlannerCollisionResolver.clampedMoveRange(
+            duration: 120,
+            proposedStart: date(hour: 9, minute: 35),
+            occupied: occupied,
+            dayStart: dayStart,
+            dayEnd: dayEnd,
+            minimumDuration: PlannerCollisionResolver.minimumTrackedResizeDuration
+        )
+        #expect(moved == TimeRange(start: date(hour: 9, minute: 35), end: date(hour: 9, minute: 37)))
+
+        // Suggested open range inside 15-minute gap clamps preferred 30m duration to fit gap
+        let suggested = PlannerCollisionResolver.suggestedOpenRange(
+            preferredStart: date(hour: 9, minute: 30),
+            preferredDuration: 30 * 60,
+            occupied: occupied,
+            dayStart: dayStart,
+            dayEnd: dayEnd
+        )
+        #expect(suggested == TimeRange(start: date(hour: 9, minute: 30), end: date(hour: 9, minute: 45)))
+    }
 }

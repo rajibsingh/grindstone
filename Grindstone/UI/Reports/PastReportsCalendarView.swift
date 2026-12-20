@@ -103,7 +103,7 @@ struct PastReportsCalendarView: View {
 
     private var dayGrid: some View {
         let activeDays = activeDayNumbers
-        let accentColor = coordinator.preferences.defaultTaskColor
+        let accentColor = coordinator.preferences.defaultAreaColor
 
         return LazyVGrid(columns: columns, spacing: 6) {
             ForEach(calendarCells) { cell in
@@ -112,7 +112,8 @@ struct PastReportsCalendarView: View {
                     let isToday = calendar.isDateInToday(date)
 
                     Button {
-                        openWindow(id: SceneID.dayReport, value: calendar.startOfDay(for: date))
+                        coordinator.selectedReportDate = calendar.startOfDay(for: date)
+                        openWindow(id: SceneID.dayReport)
                     } label: {
                         VStack(spacing: 3) {
                             Text("\(dayNumber)")
@@ -153,7 +154,7 @@ struct PastReportsCalendarView: View {
     private var legendFooter: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(coordinator.preferences.defaultTaskColor)
+                .fill(coordinator.preferences.defaultAreaColor)
                 .frame(width: 7, height: 7)
             Text("Click a highlighted day to open its daily report.")
                 .font(.caption)

@@ -14,19 +14,19 @@ struct PlannerTimelineBuilderTests {
         calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: hour, minute: minute))!
     }
 
-    @Test("Tracked blocks reflect task's current color dynamically and render inline pause bands")
-    func dynamicTaskColorsAndPauseBands() {
-        let taskID = UUID()
-        let updatedColor = RGBAColor.taskPalette[4] // Purple
-        let tasksByID = [
-            taskID: TaskDescriptor(id: taskID, name: "Deep Work", colorRGBA: updatedColor)
+    @Test("Tracked blocks reflect activity's current color dynamically and render inline pause bands")
+    func dynamicActivityColorsAndPauseBands() {
+        let activityID = UUID()
+        let updatedColor = RGBAColor.activityPalette[4] // Purple
+        let activitiesByID = [
+            activityID: ActivityDescriptor(id: activityID, name: "Deep Work", colorRGBA: updatedColor)
         ]
 
         let session = FocusSessionRecord(
             id: UUID(),
-            taskID: taskID,
-            taskNameSnapshot: "Deep Work",
-            colorSnapshotRGBA: RGBAColor.taskPalette[0], // Original Blue snapshot
+            activityID: activityID,
+            activityNameSnapshot: "Deep Work",
+            colorSnapshotRGBA: RGBAColor.activityPalette[0], // Original Blue snapshot
             startedAt: date(hour: 9, minute: 0),
             endedAt: date(hour: 9, minute: 30),
             durationSeconds: 1500,
@@ -36,11 +36,11 @@ struct PlannerTimelineBuilderTests {
             ]
         )
 
-        let deletedTaskSession = FocusSessionRecord(
+        let deletedActivitySession = FocusSessionRecord(
             id: UUID(),
-            taskID: UUID(), // Deleted task ID
-            taskNameSnapshot: "Old Project",
-            colorSnapshotRGBA: RGBAColor.taskPalette[2],
+            activityID: UUID(), // Deleted activity ID
+            activityNameSnapshot: "Old Project",
+            colorSnapshotRGBA: RGBAColor.activityPalette[2],
             startedAt: date(hour: 10, minute: 0),
             endedAt: date(hour: 10, minute: 20),
             durationSeconds: 1200
@@ -49,28 +49,28 @@ struct PlannerTimelineBuilderTests {
         let blocks = PlannerTimelineBuilder.buildTrackedBlocks(
             forDay: date(hour: 12),
             now: date(hour: 12),
-            sessions: [session, deletedTaskSession],
-            tasksByID: tasksByID,
+            sessions: [session, deletedActivitySession],
+            activitiesByID: activitiesByID,
             liveBlock: nil,
             calendar: calendar
         )
 
         #expect(blocks.count == 2)
-        // First session reflects task's updated purple color
+        // First session reflects activity's updated purple color
         #expect(blocks[0].colorRGBA == updatedColor)
         #expect(blocks[0].segments.map(\.kind) == [.tracked, .pause, .tracked])
-        // Deleted task session falls back cleanly to saved color snapshot
-        #expect(blocks[1].colorRGBA == RGBAColor.taskPalette[2])
+        // Deleted activity session falls back cleanly to saved color snapshot
+        #expect(blocks[1].colorRGBA == RGBAColor.activityPalette[2])
     }
 
     @Test("Live count-up timer block grows from startedAt to now with no future projection tail")
     func liveBlockGrowsDownToNow() {
-        let taskID = UUID()
+        let activityID = UUID()
         let now = date(hour: 10, minute: 18)
         let live = LiveTimerBlock(
-            taskID: taskID,
-            taskName: "Feature Build",
-            colorRGBA: RGBAColor.taskPalette[1],
+            activityID: activityID,
+            activityName: "Feature Build",
+            colorRGBA: RGBAColor.activityPalette[1],
             startedAt: date(hour: 10, minute: 0),
             currentEnd: now,
             pauseIntervals: [
@@ -84,7 +84,7 @@ struct PlannerTimelineBuilderTests {
             forDay: now,
             now: now,
             sessions: [],
-            tasksByID: [:],
+            activitiesByID: [:],
             liveBlock: live,
             calendar: calendar
         )

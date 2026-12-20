@@ -1,34 +1,61 @@
 import SwiftUI
 
-/// Editable popover for completed tracked sessions (edit notes, reassign task, delete)
-/// and live details view for an actively running session.
+/// Editable popover for completed tracked sessions (edit activity, exact start/end times, notes, delete)
+/// and read-only live details view for an actively running session.
 struct PomodoroSessionInspectorPopover: View {
     let block: PlannerTrackedBlock
-    let tasks: [TaskDescriptor]
+    let activities: [ActivityDescriptor]
     let pauseColor: Color
-    let onSave: (_ task: TaskDescriptor?, _ notes: String) -> Void
-    let onDelete: () -> Void
+    let dayStart: Date
+    let dayEnd: Date
+    let occupiedRanges: [TimeRange]
+    let onSave: (_ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
+    let onRequestDelete: () -> Void
     let onDismiss: () -> Void
 
-    @State private var selectedTaskID: UUID?
+    @State private var selectedActivityID: UUID?
     @State private var draftNotes: String = ""
+    @State private var draftStart: Date = Date()
+    @State private var draftEnd: Date = Date()
     @State private var hasLoaded = false
 
-    private var selectedTask: TaskDescriptor? {
-        guard let selectedTaskID else { return nil }
-        return tasks.first { $0.id == selectedTaskID }
+    private var selectedActivity: ActivityDescriptor? {
+        guard let selectedActivityID else { return nil }
+        return activities.first { $0.id == selectedActivityID }
     }
 
     private var accentColor: Color {
-        selectedTask?.color ?? block.colorRGBA.color
+        selectedActivity?.color ?? block.colorRGBA.color
+    }
+
+    private var effectiveRange: (start: Date, end: Date) {
+        TrackedSessionFormValidator.effectiveRange(
+            draftStart: draftStart,
+            draftEnd: draftEnd,
+            dayStart: dayStart,
+            dayEnd: dayEnd
+        )
+    }
+
+    private var rangeValidation: Result<TimeRange, EditedRangeValidationError> {
+        TrackedSessionFormValidator.validate(
+            draftStart: draftStart,
+            draftEnd: draftEnd,
+            dayStart: dayStart,
+            dayEnd: dayEnd,
+            occupiedRanges: occupiedRanges
+        )
+    }
+
+    private var canSave: Bool {
+        if case .success = rangeValidation { return true }
+        return false
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-
             Divider()
-
             timeDetailsSection
 
             if block.isLive {
@@ -38,12 +65,14 @@ struct PomodoroSessionInspectorPopover: View {
             }
         }
         .padding(12)
-        .frame(width: 280)
+        .frame(width: 300)
         .onAppear {
             guard !hasLoaded else { return }
             hasLoaded = true
-            selectedTaskID = block.taskID
+            selectedActivityID = block.activityID
             draftNotes = block.session?.notes ?? block.liveBlock?.notes ?? ""
+            draftStart = block.start
+            draftEnd = block.end
         }
     }
 
@@ -53,7 +82,7 @@ struct PomodoroSessionInspectorPopover: View {
                 .fill(accentColor)
                 .frame(width: 9, height: 9)
 
-            Text(selectedTask?.name ?? block.taskName)
+            Text(selectedActivity?.name ?? block.activityName)
                 .font(.headline)
                 .lineLimit(2)
 
@@ -75,27 +104,22 @@ struct PomodoroSessionInspectorPopover: View {
     }
 
     private var timeDetailsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let shownStart = block.isLive ? block.start : effectiveRange.start
+        let shownEnd = block.isLive ? block.end : effectiveRange.end
+
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(TimeFormatters.timeRange(from: block.start, to: block.end))
+                Text(TimeFormatters.timeRange(from: shownStart, to: shownEnd))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
 
                 Spacer()
 
-                if let session = block.session {
-                    Text(DurationFormatter.humanReadable(seconds: session.durationSeconds))
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                } else {
-                    let secs = max(0, Int(block.end.timeIntervalSince(block.start)))
-                    Text(DurationFormatter.humanReadable(seconds: secs))
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                }
+                Text(DurationFormatter.humanReadable(seconds: displayedActiveSeconds(from: shownStart, to: shownEnd)))
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
             }
 
             let pauses = block.session?.pauseIntervals ?? block.liveBlock?.pauseIntervals ?? []
@@ -122,58 +146,31 @@ struct PomodoroSessionInspectorPopover: View {
             }
         }
         Divider()
-        Text("Live session · Edit notes in the Timer pane or stop to adjust.")
+        Text("Live session · Controlled from the Timer pane.")
             .font(.caption2)
             .foregroundStyle(.tertiary)
     }
 
     private var editableSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !tasks.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Task")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.secondary)
-
-                    Picker("Task", selection: $selectedTaskID) {
-                        if selectedTaskID == nil {
-                            Text(block.taskName).tag(UUID?.none)
-                        }
-                        ForEach(tasks) { task in
-                            Text(task.name)
-                                .tag(UUID?.some(task.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Session Notes")
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.secondary)
-
-                TextEditor(text: $draftNotes)
-                    .font(.callout)
-                    .frame(height: 76)
-                    .padding(4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color(nsColor: .textBackgroundColor))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.75)
-                    )
-            }
+            TrackedSessionFormFields(
+                activities: activities,
+                fallbackActivityName: block.activityName,
+                dayStart: dayStart,
+                dayEnd: dayEnd,
+                rangeValidation: rangeValidation,
+                showDurationReadout: false,
+                notesHeight: 70,
+                selectedActivityID: $selectedActivityID,
+                draftStart: $draftStart,
+                draftEnd: $draftEnd,
+                draftNotes: $draftNotes
+            )
 
             HStack {
                 Button(role: .destructive) {
-                    onDelete()
                     onDismiss()
+                    onRequestDelete()
                 } label: {
                     Label("Delete", systemImage: "trash")
                         .font(.caption)
@@ -189,13 +186,23 @@ struct PomodoroSessionInspectorPopover: View {
                 .controlSize(.small)
 
                 Button("Save") {
-                    onSave(selectedTask, draftNotes)
+                    guard case .success(let validRange) = rangeValidation else { return }
+                    onSave(selectedActivity, draftNotes, validRange.start, validRange.end)
                     onDismiss()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(accentColor)
                 .controlSize(.small)
+                .disabled(!canSave)
             }
         }
+    }
+
+    private func displayedActiveSeconds(from start: Date, to end: Date) -> Int {
+        let wallClock = max(0, Int(end.timeIntervalSince(start).rounded()))
+        guard !block.isLive else { return wallClock }
+        let clippedPauses = (block.session?.pauseIntervals ?? []).clipped(from: start, to: end)
+        let paused = clippedPauses.reduce(0) { $0 + $1.durationSeconds }
+        return max(0, wallClock - paused)
     }
 }

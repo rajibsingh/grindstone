@@ -5,7 +5,7 @@ struct AppearanceSettingsTab: View {
 
     var body: some View {
         Form {
-            Section("Timeline & Task Colors") {
+            Section("Timeline & Area Colors") {
                 ColorPicker(
                     "Pause period color",
                     selection: Binding(
@@ -16,15 +16,15 @@ struct AppearanceSettingsTab: View {
                 )
 
                 ColorPicker(
-                    "Default new task color",
+                    "Default new area color",
                     selection: Binding(
-                        get: { preferences.defaultTaskColor },
-                        set: { preferences.defaultTaskColor = $0 }
+                        get: { preferences.defaultAreaColor },
+                        set: { preferences.defaultAreaColor = $0 }
                     ),
                     supportsOpacity: false
                 )
 
-                Text("Each task has its own color in the Task Editor. Gray and amber tones are reserved for paused intervals.")
+                Text("Each area has its own color, shared by all activities and tasks assigned to it. Gray and amber tones are reserved for paused intervals.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

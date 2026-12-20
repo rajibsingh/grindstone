@@ -3,50 +3,65 @@ import SwiftData
 
 enum SceneID {
     static let main = "main-timer"
-    static let taskEditor = "task-editor"
+    static let activityEditor = "activity-editor"
+    static let areaEditor = "area-editor"
     static let dayReport = "day-report"
     static let pastReports = "past-reports"
 }
 
-enum TaskEditorRequest: Codable, Hashable, Sendable {
+enum ActivityEditorRequest: Codable, Hashable, Sendable {
     case create
     case edit(UUID)
 }
 
-/// Interactive prompt shown 1 minute before a running timer reaches a scheduled manual block.
-struct ScheduledBlockCollisionPrompt: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let manualBlock: ManualTimeBlockRecord
+enum AreaEditorRequest: Codable, Hashable, Sendable {
+    case create
+    case edit(UUID)
 }
 
-/// Thin composition root wiring repositories, count-up timer engine, Planner collision prompts/pushes,
-/// and macOS system services. Caches today's persisted records and `tasksByID` in memory so live timer
-/// ticks and Planner redraws execute zero SQLite fetches.
+/// Thin composition root wiring domain stores (`AreaActivityStore`, `TaskStore`, `PlannerStore`),
+/// count-up timer engine, collision coordinator, and macOS system services.
 @MainActor
 @Observable
 final class AppCoordinator {
     let modelContainer: ModelContainer
     let preferences: PreferencesStore
+    let areaActivityStore: AreaActivityStore
+    let taskStore: TaskStore
+    let plannerStore: PlannerStore
     let timerEngine: PomodoroTimerEngine
     let launchAtLoginService: LaunchAtLoginService
     let hotKeyService: GlobalHotKeyService
     let windowController: MainWindowController
+    let collisionCoordinator: PlannerCollisionCoordinator
 
-    private let taskRepository: TaskRepository
-    private let sessionRepository: SessionRepository
-    private let manualBlockRepository: ManualBlockRepository
     private let lifecycleMonitor: SystemLifecycleMonitor
 
-    private(set) var tasks: [TaskDescriptor] = []
-    private(set) var tasksByID: [UUID: TaskDescriptor] = [:]
-    private(set) var sessionsRevision: Int = 0
-    private(set) var manualBlocksRevision: Int = 0
-    private(set) var pendingCollisionPrompt: ScheduledBlockCollisionPrompt?
+    /// Currently displayed day in the Planner pager (shared with Tasks pane and View Report).
+    var plannerDisplayedDay: Date = Calendar.current.startOfDay(for: Date())
+    /// Currently displayed date in the single reusable Daily Report window.
+    var selectedReportDate: Date = Calendar.current.startOfDay(for: Date())
 
-    @ObservationIgnored private var approvedPushBlockIDs: Set<UUID> = []
-    @ObservationIgnored private var cachedDayStart: Date?
-    @ObservationIgnored private var cachedSessionsDay: [FocusSessionRecord] = []
-    @ObservationIgnored private var cachedManualBlocksDay: [ManualTimeBlockRecord] = []
+    // MARK: - Domain Projections
+
+    var areas: [AreaDescriptor] { areaActivityStore.areas }
+    var areasByID: [UUID: AreaDescriptor] { areaActivityStore.areasByID }
+    var defaultArea: AreaDescriptor { areaActivityStore.defaultArea }
+    var lastCreatedAreaID: UUID? { areaActivityStore.lastCreatedAreaID }
+
+    var activities: [ActivityDescriptor] { areaActivityStore.activities }
+    var activitiesByID: [UUID: ActivityDescriptor] { areaActivityStore.activitiesByID }
+    var groupedActivitiesByArea: [(area: AreaDescriptor, activities: [ActivityDescriptor])] {
+        areaActivityStore.groupedActivitiesByArea
+    }
+
+    var sessionsRevision: Int { plannerStore.sessionsRevision }
+    var manualBlocksRevision: Int { plannerStore.manualBlocksRevision }
+    var tasksRevision: Int { taskStore.revision }
+
+    var pendingCollisionPrompt: ScheduledBlockCollisionPrompt? {
+        collisionCoordinator.pendingPrompt
+    }
 
     init(
         modelContainer: ModelContainer? = nil,
@@ -56,7 +71,14 @@ final class AppCoordinator {
         if let modelContainer {
             container = modelContainer
         } else {
-            let schema = Schema([PomodoroTask.self, FocusSession.self, ManualTimeBlock.self])
+            let schema = Schema([
+                Area.self,
+                Activity.self,
+                FocusSession.self,
+                ManualTimeBlock.self,
+                TaskItem.self,
+                TaskCompletion.self
+            ])
             let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
             do {
                 container = try ModelContainer(for: schema, configurations: [config])
@@ -67,327 +89,223 @@ final class AppCoordinator {
         }
         self.modelContainer = container
 
+        let context = container.mainContext
+        let areaStore = AreaActivityStore(
+            areaRepository: AreaRepository(modelContext: context),
+            activityRepository: ActivityRepository(modelContext: context)
+        )
+
         self.preferences = PreferencesStore(defaults: defaults)
-        self.taskRepository = TaskRepository(modelContext: container.mainContext)
-        self.sessionRepository = SessionRepository(modelContext: container.mainContext)
-        self.manualBlockRepository = ManualBlockRepository(modelContext: container.mainContext)
+        self.areaActivityStore = areaStore
+        self.taskStore = TaskStore(taskRepository: TaskRepository(modelContext: context)) {
+            (areasByID: areaStore.areasByID, defaultArea: areaStore.defaultArea)
+        }
+        self.plannerStore = PlannerStore(
+            sessionRepository: SessionRepository(modelContext: context),
+            manualBlockRepository: ManualBlockRepository(modelContext: context)
+        )
+        self.collisionCoordinator = PlannerCollisionCoordinator()
         self.launchAtLoginService = LaunchAtLoginService()
         self.hotKeyService = GlobalHotKeyService()
         self.lifecycleMonitor = SystemLifecycleMonitor()
         self.windowController = MainWindowController()
-
-        let snapshotStore = UserDefaultsTimerSnapshotStore(defaults: defaults)
-        self.timerEngine = PomodoroTimerEngine(snapshotStore: snapshotStore)
+        self.timerEngine = PomodoroTimerEngine(
+            snapshotStore: UserDefaultsTimerSnapshotStore(defaults: defaults)
+        )
 
         wireDependencies()
         bootstrap()
     }
 
-    // MARK: - Task Actions
+    // MARK: - Area & Activity Actions
 
-    func taskDescriptor(byID id: UUID) -> TaskDescriptor? {
-        tasksByID[id]
+    func areaDescriptor(byID id: UUID) -> AreaDescriptor? { areaActivityStore.areaDescriptor(byID: id) }
+    func nextDefaultAreaColor() -> RGBAColor {
+        areaActivityStore.nextDefaultAreaColor(preferredFirst: preferences.defaultAreaColorRGBA)
     }
 
-    func nextDefaultTaskColor() -> RGBAColor {
-        taskRepository.nextDefaultColor(preferredFirst: preferences.defaultTaskColorRGBA)
+    @discardableResult
+    func createArea(name: String, colorRGBA: RGBAColor) -> AreaDescriptor {
+        areaActivityStore.createArea(name: name, colorRGBA: colorRGBA)
     }
 
-    func createTask(name: String, colorRGBA: RGBAColor) {
-        let created = taskRepository.create(name: name, colorRGBA: colorRGBA)
-        refreshTasks()
-        timerEngine.selectTask(created.descriptor)
+    func updateArea(id: UUID, name: String, colorRGBA: RGBAColor) {
+        areaActivityStore.updateArea(id: id, name: name, colorRGBA: colorRGBA)
     }
 
-    func updateTask(id: UUID, name: String, colorRGBA: RGBAColor) {
-        guard let updated = taskRepository.update(id: id, name: name, colorRGBA: colorRGBA) else { return }
-        refreshTasks()
-        timerEngine.handleTaskUpdated(updated.descriptor)
-        sessionsRevision += 1
+    @discardableResult
+    func deleteArea(id: UUID) -> Bool {
+        areaActivityStore.deleteArea(id: id)
     }
 
-    func deleteTask(id: UUID) {
-        taskRepository.delete(id: id)
-        refreshTasks()
-        timerEngine.handleTaskDeleted(id: id, remainingTasks: tasks)
-    }
+    func activityDescriptor(byID id: UUID) -> ActivityDescriptor? { areaActivityStore.activityDescriptor(byID: id) }
+    func createActivity(name: String, areaID: UUID? = nil) { areaActivityStore.createActivity(name: name, areaID: areaID) }
+    func updateActivity(id: UUID, name: String, areaID: UUID) { areaActivityStore.updateActivity(id: id, name: name, areaID: areaID) }
+    func deleteActivity(id: UUID) { areaActivityStore.deleteActivity(id: id) }
 
-    func selectTask(_ task: TaskDescriptor) {
-        clearCollisionState()
-        timerEngine.selectTask(task)
+    // MARK: - Timer & Window Actions
+
+    func selectActivity(_ activity: ActivityDescriptor) {
+        collisionCoordinator.clear()
+        timerEngine.selectActivity(activity)
     }
 
     func stopAndLogTimer() {
-        clearCollisionState()
+        collisionCoordinator.clear()
         timerEngine.stopAndLog()
     }
 
     func discardTimer() {
-        clearCollisionState()
+        collisionCoordinator.clear()
         timerEngine.discardSession()
     }
 
-    // MARK: - Window Actions
+    func togglePin() { preferences.alwaysOnTop.toggle() }
+    func toggleTasksPane() { preferences.isTasksPaneVisible.toggle() }
 
-    func togglePin() {
-        preferences.alwaysOnTop.toggle()
-    }
-
-    // MARK: - Planner Queries & Mutations
+    // MARK: - Planner & Collision Coordination
 
     func plannerTrackedBlocks(
         forDay date: Date,
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> [PlannerTrackedBlock] {
-        let sessions = cachedOrFetchSessions(onDay: date, calendar: calendar)
-        let liveBlock = calendar.isDate(date, inSameDayAs: now)
-            ? timerEngine.liveBlock(at: now)
-            : nil
-        return PlannerTimelineBuilder.buildTrackedBlocks(
+        let liveBlock = calendar.isDate(date, inSameDayAs: now) ? timerEngine.liveBlock(at: now) : nil
+        return plannerStore.trackedBlocks(
             forDay: date,
             now: now,
-            sessions: sessions,
-            tasksByID: tasksByID,
+            activitiesByID: activitiesByID,
             liveBlock: liveBlock,
             calendar: calendar
         )
     }
 
     func manualBlocks(onDay date: Date, calendar: Calendar = .current) -> [ManualTimeBlockRecord] {
-        cachedOrFetchManualBlocks(onDay: date, calendar: calendar)
+        plannerStore.manualBlocks(onDay: date, calendar: calendar)
     }
 
     @discardableResult
-    func createManualBlock(
-        title: String = "Untitled",
-        startedAt: Date,
-        endedAt: Date
-    ) -> ManualTimeBlockRecord {
-        let created = manualBlockRepository.create(
-            title: title,
-            startedAt: startedAt,
-            endedAt: endedAt
-        )
-        invalidateDayCache()
-        manualBlocksRevision += 1
-        return created.record
+    func createManualBlock(title: String = "Untitled", startedAt: Date, endedAt: Date) -> ManualTimeBlockRecord {
+        plannerStore.createManualBlock(title: title, startedAt: startedAt, endedAt: endedAt)
     }
 
-    func updateManualBlock(
-        id: UUID,
-        title: String? = nil,
-        startedAt: Date? = nil,
-        endedAt: Date? = nil
-    ) {
-        guard manualBlockRepository.update(
-            id: id,
-            title: title,
-            startedAt: startedAt,
-            endedAt: endedAt
-        ) != nil else { return }
-        invalidateDayCache()
-        manualBlocksRevision += 1
+    func updateManualBlock(id: UUID, title: String? = nil, startedAt: Date? = nil, endedAt: Date? = nil) {
+        plannerStore.updateManualBlock(id: id, title: title, startedAt: startedAt, endedAt: endedAt)
     }
 
     func deleteManualBlock(id: UUID) {
-        manualBlockRepository.delete(id: id)
-        approvedPushBlockIDs.remove(id)
-        if pendingCollisionPrompt?.manualBlock.id == id {
-            pendingCollisionPrompt = nil
-        }
-        invalidateDayCache()
-        manualBlocksRevision += 1
+        plannerStore.deleteManualBlock(id: id)
+        collisionCoordinator.handleManualBlockDeleted(id: id)
     }
 
-    // MARK: - Tracked Session Edits (Planner View)
-
-    func updateTrackedSession(id: UUID, task: TaskDescriptor?, notes: String) {
-        if let task {
-            sessionRepository.updateSession(
-                id: id,
-                taskID: task.id,
-                taskNameSnapshot: task.name,
-                colorSnapshotRGBA: task.colorRGBA,
-                notes: notes
-            )
-        } else {
-            sessionRepository.updateNotes(id: id, notes: notes)
-        }
-        invalidateDayCache()
-        sessionsRevision += 1
+    @discardableResult
+    func createTrackedSession(
+        activity: ActivityDescriptor,
+        startedAt: Date,
+        endedAt: Date,
+        notes: String = ""
+    ) -> FocusSessionRecord {
+        plannerStore.createTrackedSession(activity: activity, startedAt: startedAt, endedAt: endedAt, notes: notes)
     }
 
-    func updateTrackedSessionTimeRange(id: UUID, startedAt: Date, endedAt: Date) {
-        sessionRepository.updateSessionTimeRange(id: id, startedAt: startedAt, endedAt: endedAt)
-        invalidateDayCache()
-        sessionsRevision += 1
+    func updateTrackedSession(
+        id: UUID,
+        activity: ActivityDescriptor?,
+        notes: String,
+        startedAt: Date? = nil,
+        endedAt: Date? = nil
+    ) {
+        plannerStore.updateTrackedSession(id: id, activity: activity, notes: notes, startedAt: startedAt, endedAt: endedAt)
+    }
+
+    func updateTrackedSessionTimeRange(id: UUID, startedAt: Date, endedAt: Date, shiftPauses: Bool = false) {
+        plannerStore.updateTrackedSessionTimeRange(id: id, startedAt: startedAt, endedAt: endedAt, shiftPauses: shiftPauses)
     }
 
     func deleteSession(id: UUID) {
-        sessionRepository.delete(id: id)
-        invalidateDayCache()
-        sessionsRevision += 1
+        plannerStore.deleteSession(id: id)
     }
 
-    // MARK: - Interactive Collision Prompt & Incremental Push
-
     func evaluateScheduledBlockCollisions(at now: Date = Date(), calendar: Calendar = .current) {
-        guard let live = timerEngine.liveBlock(at: now) else {
-            clearCollisionState()
-            return
-        }
-
-        // Uses in-memory cache so 1 Hz timer ticks execute zero SQLite queries.
-        let todayBlocks = cachedOrFetchManualBlocks(onDay: live.startedAt, calendar: calendar)
-
-        // Clear prompt if the targeted manual block was deleted or moved out of range.
-        if let currentPrompt = pendingCollisionPrompt {
-            let stillColliding = todayBlocks.first(where: { $0.id == currentPrompt.manualBlock.id })
-                .map {
-                    now >= $0.startedAt.addingTimeInterval(-PlannerCollisionResolver.collisionPromptLeadTime)
-                        && $0.endedAt > live.startedAt
-                } ?? false
-            if !stillColliding {
-                pendingCollisionPrompt = nil
-            }
-        }
-
-        // Surface prompt 1 minute before an unapproved scheduled manual block starts.
-        if pendingCollisionPrompt == nil,
-           let upcoming = PlannerCollisionResolver.upcomingCollisionBlock(
-               liveStart: live.startedAt,
-               now: now,
-               manualBlocks: todayBlocks,
-               approvedPushBlockIDs: approvedPushBlockIDs
-           ) {
-            pendingCollisionPrompt = ScheduledBlockCollisionPrompt(id: upcoming.id, manualBlock: upcoming)
-        }
-
-        // Incrementally push approved manual blocks once `now` reaches or crosses their start.
-        guard !approvedPushBlockIDs.isEmpty else { return }
-        let activeRange = TimeRange(start: live.startedAt, end: now)
-        let hasApprovedIntersection = todayBlocks.contains { block in
-            approvedPushBlockIDs.contains(block.id)
-                && TimeRange(start: block.startedAt, end: block.endedAt).intersects(activeRange)
-        }
-        guard hasApprovedIntersection else { return }
-
-        let dayBounds = calendar.dayBounds(for: live.startedAt)
-        let resolution = PlannerCollisionResolver.resolveTimerPush(
-            activeRange: activeRange,
-            manualBlocks: todayBlocks,
-            dayEnd: dayBounds.end
+        collisionCoordinator.evaluate(
+            liveBlock: timerEngine.liveBlock(at: now),
+            isTimerRunning: timerEngine.isRunning,
+            at: now,
+            manualBlocksProvider: { [weak self] day in
+                self?.plannerStore.manualBlocks(onDay: day, calendar: calendar) ?? []
+            },
+            applyPushBatch: { [weak self] updated, created in
+                self?.plannerStore.applyManualBlockPushBatch(updated: updated, created: created)
+            },
+            calendar: calendar
         )
-        guard resolution.hasChanges else { return }
-
-        for updated in resolution.updatedBlocks {
-            approvedPushBlockIDs.insert(updated.id)
-        }
-        manualBlockRepository.applyMutationBatch(
-            updated: resolution.updatedBlocks,
-            created: resolution.createdNextDayBlocks
-        )
-        invalidateDayCache()
-        manualBlocksRevision += 1
     }
 
     func resolveCollisionStopAndLog() {
-        guard let prompt = pendingCollisionPrompt else { return }
-        clearCollisionState()
+        guard let prompt = collisionCoordinator.takeCurrentPrompt() else { return }
         timerEngine.stopAndLog(cappedAt: prompt.manualBlock.startedAt)
     }
 
     func resolveCollisionKeepTrackingAndPush(at now: Date = Date()) {
-        guard let prompt = pendingCollisionPrompt else { return }
-        approvedPushBlockIDs.insert(prompt.manualBlock.id)
-        pendingCollisionPrompt = nil
+        guard collisionCoordinator.approveCurrentPromptForPush() else { return }
         evaluateScheduledBlockCollisions(at: now)
     }
 
     func resolveCollisionDeleteScheduledBlock() {
-        guard let prompt = pendingCollisionPrompt else { return }
+        guard let prompt = collisionCoordinator.pendingPrompt else { return }
         deleteManualBlock(id: prompt.manualBlock.id)
     }
 
-    // MARK: - Report Queries (Read-Only)
+    // MARK: - Reports
 
     func dayReport(for date: Date, asOf now: Date = Date(), calendar: Calendar = .current) -> DailyReportSummary {
-        let sessions = cachedOrFetchSessions(onDay: date, calendar: calendar)
-        let blocks = cachedOrFetchManualBlocks(onDay: date, calendar: calendar)
-        return ReportAggregator.summarizeDay(
-            date: date,
-            sessions: sessions,
-            manualBlocks: blocks,
-            asOf: now
+        let completedTasks = taskStore.completedTaskReportEntries(onDay: date, asOf: now, calendar: calendar)
+        return plannerStore.dayReport(
+            for: date,
+            completedTasks: completedTasks,
+            activitiesByID: activitiesByID,
+            asOf: now,
+            calendar: calendar
         )
     }
 
     func activeDayNumbers(inMonthContaining date: Date, asOf now: Date = Date()) -> Set<Int> {
-        let sessions = sessionRepository.fetchSessions(inMonthContaining: date).map(\.record)
-        let blocks = manualBlockRepository.fetchBlocks(inMonthContaining: date).map(\.record)
-        return ReportAggregator.activeDayNumbers(
-            for: sessions,
-            manualBlocks: blocks,
-            asOf: now,
-            inMonthContaining: date
-        )
+        plannerStore.activeDayNumbers(inMonthContaining: date, asOf: now)
     }
 
-    // MARK: - Day Cache Helpers
-
-    private func ensureCache(forDay date: Date, calendar: Calendar) -> Bool {
-        let targetStart = calendar.startOfDay(for: date)
-        guard calendar.isDateInToday(date) else { return false }
-        if cachedDayStart != targetStart {
-            cachedDayStart = targetStart
-            cachedSessionsDay = sessionRepository.fetchSessions(onDay: targetStart, calendar: calendar).map(\.record)
-            cachedManualBlocksDay = manualBlockRepository.fetchBlocks(onDay: targetStart, calendar: calendar).map(\.record)
-        }
-        return true
-    }
-
-    private func cachedOrFetchSessions(onDay date: Date, calendar: Calendar) -> [FocusSessionRecord] {
-        if ensureCache(forDay: date, calendar: calendar) {
-            return cachedSessionsDay
-        }
-        return sessionRepository.fetchSessions(onDay: date, calendar: calendar).map(\.record)
-    }
-
-    private func cachedOrFetchManualBlocks(onDay date: Date, calendar: Calendar) -> [ManualTimeBlockRecord] {
-        if ensureCache(forDay: date, calendar: calendar) {
-            return cachedManualBlocksDay
-        }
-        return manualBlockRepository.fetchBlocks(onDay: date, calendar: calendar).map(\.record)
-    }
-
-    private func invalidateDayCache() {
-        cachedDayStart = nil
-    }
-
-    // MARK: - Private Setup
-
-    private func clearCollisionState() {
-        pendingCollisionPrompt = nil
-        approvedPushBlockIDs.removeAll()
-    }
+    // MARK: - Private Composition & Wiring
 
     private func wireDependencies() {
-        timerEngine.onRecordSession = { [weak self] payload in
+        areaActivityStore.onAreaUpdated = { [weak self] in
             guard let self else { return }
-            self.sessionRepository.record(
-                id: payload.id,
-                taskID: payload.taskID,
-                taskNameSnapshot: payload.taskNameSnapshot,
-                colorSnapshotRGBA: payload.colorSnapshotRGBA,
-                startedAt: payload.startedAt,
-                endedAt: payload.endedAt,
-                durationSeconds: payload.durationSeconds,
-                notes: payload.notes,
-                pauseIntervals: payload.pauseIntervals
-            )
-            self.invalidateDayCache()
-            self.sessionsRevision += 1
+            if let selectedID = self.timerEngine.selectedActivity?.id,
+               let updated = self.areaActivityStore.activitiesByID[selectedID] {
+                self.timerEngine.handleActivityUpdated(updated)
+            }
+            self.plannerStore.bumpSessionsRevision()
+            self.taskStore.invalidateCacheAndBumpRevision()
+        }
+
+        areaActivityStore.onAreaDeleted = { [weak self] deletedID, fallbackID in
+            self?.taskStore.reassignTasks(fromAreaID: deletedID, toAreaID: fallbackID)
+        }
+
+        areaActivityStore.onActivitySelectedForCreate = { [weak self] created in
+            self?.timerEngine.selectActivity(created)
+        }
+
+        areaActivityStore.onActivityUpdated = { [weak self] updated in
+            guard let self else { return }
+            self.timerEngine.handleActivityUpdated(updated)
+            self.plannerStore.bumpSessionsRevision()
+        }
+
+        areaActivityStore.onActivityDeleted = { [weak self] deletedID, remaining in
+            self?.timerEngine.handleActivityDeleted(id: deletedID, remainingActivities: remaining)
+        }
+
+        timerEngine.onRecordSession = { [weak self] payload in
+            self?.plannerStore.recordCompletedTimerSession(payload)
         }
 
         timerEngine.onTick = { [weak self] now in
@@ -398,34 +316,24 @@ final class AppCoordinator {
             self?.windowController.applyAlwaysOnTop(enabled)
         }
 
+        preferences.onTasksPaneVisibilityChanged = { [weak self] visible in
+            self?.windowController.adjustWidthForTasksPane(visible: visible)
+        }
+
         preferences.onShortcutsChanged = { [weak self] shortcuts in
             self?.registerHotKeys(shortcuts)
         }
 
         lifecycleMonitor.start(
-            onSleep: { [weak self] in
-                self?.timerEngine.handleSystemSleep()
-            },
-            onTerminate: { [weak self] in
-                self?.timerEngine.handleAppWillTerminate()
-            }
+            onSleep: { [weak self] in self?.timerEngine.handleSystemSleep() },
+            onTerminate: { [weak self] in self?.timerEngine.handleAppWillTerminate() }
         )
     }
 
     private func bootstrap() {
-        let seeded = taskRepository.seedDefaultTaskIfNeeded(defaultColor: preferences.defaultTaskColorRGBA)
-        applyTasks(seeded.map(\.descriptor))
-        timerEngine.bootstrap(with: tasks)
+        areaActivityStore.bootstrap(defaultAreaColor: preferences.defaultAreaColorRGBA)
+        timerEngine.bootstrap(with: activities)
         registerHotKeys(preferences.shortcuts)
-    }
-
-    private func refreshTasks() {
-        applyTasks(taskRepository.fetchAll().map(\.descriptor))
-    }
-
-    private func applyTasks(_ descriptors: [TaskDescriptor]) {
-        tasks = descriptors
-        tasksByID = Dictionary(uniqueKeysWithValues: descriptors.map { ($0.id, $0) })
     }
 
     private func registerHotKeys(_ shortcuts: [HotKeyAction: HotKeyShortcut]) {

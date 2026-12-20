@@ -7,7 +7,7 @@ struct TimelineResizeHandle: View {
     let edge: ManualBlockResizeEdge
     let isEnabled: Bool
     let onChanged: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
-    let onEnded: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
+    let onEnded: () -> Void
 
     @State private var isHovered = false
 
@@ -30,9 +30,9 @@ struct TimelineResizeHandle: View {
                         guard isEnabled else { return }
                         onChanged(edge, value.location.y)
                     }
-                    .onEnded { value in
+                    .onEnded { _ in
                         guard isEnabled else { return }
-                        onEnded(edge, value.location.y)
+                        onEnded()
                     }
             )
             .onDisappear {

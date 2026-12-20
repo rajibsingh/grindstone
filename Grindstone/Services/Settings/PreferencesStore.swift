@@ -7,13 +7,17 @@ final class PreferencesStore {
     private enum Key {
         static let alwaysOnTop = "grindstone.pref.alwaysOnTop"
         static let pauseColor = "grindstone.pref.pauseColor"
-        static let defaultTaskColor = "grindstone.pref.defaultTaskColor"
+        static let defaultAreaColor = "grindstone.pref.defaultAreaColor"
+        static let legacyDefaultActivityColor = "grindstone.pref.defaultActivityColor"
+        static let legacyDefaultTaskColor = "grindstone.pref.defaultTaskColor"
+        static let isTasksPaneVisible = "grindstone.pref.isTasksPaneVisible"
         static let shortcuts = "grindstone.pref.shortcuts"
     }
 
     private let defaults: UserDefaults
 
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
+    var onTasksPaneVisibilityChanged: ((Bool) -> Void)?
     var onShortcutsChanged: (([HotKeyAction: HotKeyShortcut]) -> Void)?
 
     var alwaysOnTop: Bool {
@@ -23,12 +27,19 @@ final class PreferencesStore {
         }
     }
 
+    var isTasksPaneVisible: Bool {
+        didSet {
+            defaults.set(isTasksPaneVisible, forKey: Key.isTasksPaneVisible)
+            onTasksPaneVisibilityChanged?(isTasksPaneVisible)
+        }
+    }
+
     var pauseColorRGBA: RGBAColor {
         didSet { Self.encode(pauseColorRGBA, forKey: Key.pauseColor, in: defaults) }
     }
 
-    var defaultTaskColorRGBA: RGBAColor {
-        didSet { Self.encode(defaultTaskColorRGBA, forKey: Key.defaultTaskColor, in: defaults) }
+    var defaultAreaColorRGBA: RGBAColor {
+        didSet { Self.encode(defaultAreaColorRGBA, forKey: Key.defaultAreaColor, in: defaults) }
     }
 
     /// Maps each action to its bound shortcut (omitted key means unassigned).
@@ -42,8 +53,12 @@ final class PreferencesStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.alwaysOnTop = defaults.object(forKey: Key.alwaysOnTop) as? Bool ?? true
+        self.isTasksPaneVisible = defaults.object(forKey: Key.isTasksPaneVisible) as? Bool ?? true
         self.pauseColorRGBA = Self.decode(RGBAColor.self, forKey: Key.pauseColor, in: defaults) ?? .defaultPauseAmber
-        self.defaultTaskColorRGBA = Self.decode(RGBAColor.self, forKey: Key.defaultTaskColor, in: defaults) ?? .defaultFocusBlue
+        self.defaultAreaColorRGBA = Self.decode(RGBAColor.self, forKey: Key.defaultAreaColor, in: defaults)
+            ?? Self.decode(RGBAColor.self, forKey: Key.legacyDefaultActivityColor, in: defaults)
+            ?? Self.decode(RGBAColor.self, forKey: Key.legacyDefaultTaskColor, in: defaults)
+            ?? .defaultFocusBlue
         self.shortcuts = Self.decode([HotKeyAction: HotKeyShortcut].self, forKey: Key.shortcuts, in: defaults)
             ?? Self.defaultShortcuts()
     }
@@ -53,9 +68,9 @@ final class PreferencesStore {
         set { pauseColorRGBA = RGBAColor(color: newValue) }
     }
 
-    var defaultTaskColor: Color {
-        get { defaultTaskColorRGBA.color }
-        set { defaultTaskColorRGBA = RGBAColor(color: newValue) }
+    var defaultAreaColor: Color {
+        get { defaultAreaColorRGBA.color }
+        set { defaultAreaColorRGBA = RGBAColor(color: newValue) }
     }
 
     func shortcut(for action: HotKeyAction) -> HotKeyShortcut? {
@@ -77,7 +92,7 @@ final class PreferencesStore {
 
     func resetColorsToDefaults() {
         pauseColorRGBA = .defaultPauseAmber
-        defaultTaskColorRGBA = .defaultFocusBlue
+        defaultAreaColorRGBA = .defaultFocusBlue
     }
 
     func resetShortcutsToDefaults() {

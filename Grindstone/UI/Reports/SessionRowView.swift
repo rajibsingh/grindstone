@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Read-only report row for a tracked Task session (editing and deleting happen in the Planner View).
+/// Read-only report row for a tracked Activity session (editing and deleting happen in the Planner View).
 struct SessionRowView: View {
     let session: FocusSessionRecord
-    let taskColor: Color
+    let activityColor: Color
+    let areaName: String?
     let pauseColor: Color
 
     private var timeRangeText: String {
@@ -17,16 +18,26 @@ struct SessionRowView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Circle()
-                .fill(session.isLegacyRest ? Color.secondary.opacity(0.5) : taskColor)
+                .fill(session.isLegacyRest ? Color.secondary.opacity(0.5) : activityColor)
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(session.taskNameSnapshot)
+                    Text(session.activityNameSnapshot)
                         .font(.body)
                         .fontWeight(.medium)
                         .lineLimit(1)
+
+                    if let areaName, !areaName.isEmpty, !session.isLegacyRest {
+                        Text(areaName)
+                            .font(.caption2)
+                            .fontWeight(.medium)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(activityColor.opacity(0.14)))
+                            .foregroundStyle(activityColor)
+                    }
 
                     if session.isLegacyRest {
                         Text("Legacy Rest")
@@ -72,9 +83,10 @@ struct SessionRowView: View {
     }
 }
 
-/// Read-only report row for an elapsed Manual Time Block (editing and deleting happen in the Planner View).
+/// Read-only report row for a Manual / Scheduled Time Block (editing and deleting happen in the Planner View).
 struct ManualBlockReportRowView: View {
     let block: ManualTimeBlockRecord
+    var badgeLabel: String = "Manual"
 
     private var timeRangeText: String {
         TimeFormatters.timeRange(from: block.startedAt, to: block.endedAt)
@@ -95,7 +107,7 @@ struct ManualBlockReportRowView: View {
                         .fontWeight(.medium)
                         .lineLimit(1)
 
-                    Text("Manual")
+                    Text(badgeLabel)
                         .font(.caption2)
                         .fontWeight(.medium)
                         .padding(.horizontal, 6)
@@ -123,5 +135,52 @@ struct ManualBlockReportRowView: View {
                 .padding(.top, 2)
         }
         .padding(.vertical, 6)
+    }
+}
+
+/// Read-only report row for a Completed Task shown in the Daily Report window.
+struct CompletedTaskReportRowView: View {
+    let task: CompletedTaskReportEntry
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(task.areaColorRGBA.color)
+                .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(task.name)
+                        .font(.body)
+                        .fontWeight(.medium)
+                        .lineLimit(2)
+
+                    Text(task.areaName)
+                        .font(.caption2)
+                        .fontWeight(.medium)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(task.areaColorRGBA.color.opacity(0.14)))
+                        .foregroundStyle(task.areaColorRGBA.color)
+
+                    if task.wasRecurring {
+                        Image(systemName: "repeat")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !task.details.isEmpty {
+                    Text(task.details)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Spacer(minLength: 8)
+        }
+        .padding(.vertical, 5)
     }
 }

@@ -1,4 +1,3 @@
-import SwiftData
 import SwiftUI
 
 @main
@@ -9,32 +8,77 @@ struct GrindstoneApp: App {
         Window("Grindstone", id: SceneID.main) {
             MainTimerView(coordinator: coordinator)
         }
-        .defaultSize(width: 440, height: 780)
+        .defaultSize(
+            width: coordinator.preferences.isTasksPaneVisible ? 780 : 440,
+            height: 780
+        )
         .windowResizability(.contentMinSize)
+        .commands {
+            GrindstoneCommands(coordinator: coordinator)
+        }
 
-        WindowGroup("Task", id: SceneID.taskEditor, for: TaskEditorRequest.self) { $request in
+        WindowGroup("Activity", id: SceneID.activityEditor, for: ActivityEditorRequest.self) { $request in
             if let request {
-                TaskEditorWindowView(coordinator: coordinator, request: request)
+                ActivityEditorWindowView(coordinator: coordinator, request: request)
+                    .positionAdjacentToMainWindow(using: coordinator.windowController)
             }
         }
-        .defaultSize(width: 360, height: 235)
+        .defaultSize(width: 360, height: 200)
         .windowResizability(.contentSize)
 
-        WindowGroup("Daily Report", id: SceneID.dayReport, for: Date.self) { $date in
-            if let date {
-                DayReportWindowView(coordinator: coordinator, date: date)
+        WindowGroup("Area", id: SceneID.areaEditor, for: AreaEditorRequest.self) { $request in
+            if let request {
+                AreaEditorWindowView(coordinator: coordinator, request: request)
+                    .positionAdjacentToMainWindow(using: coordinator.windowController)
             }
         }
-        .defaultSize(width: 520, height: 480)
+        .defaultSize(width: 360, height: 245)
+        .windowResizability(.contentSize)
+
+        Window("Daily Report", id: SceneID.dayReport) {
+            DayReportWindowView(coordinator: coordinator)
+                .positionAdjacentToMainWindow(using: coordinator.windowController)
+        }
+        .defaultSize(width: 540, height: 500)
 
         Window("Past Reports", id: SceneID.pastReports) {
             PastReportsCalendarView(coordinator: coordinator)
+                .positionAdjacentToMainWindow(using: coordinator.windowController)
         }
         .defaultSize(width: 360, height: 380)
         .windowResizability(.contentMinSize)
 
         Settings {
             PreferencesView(coordinator: coordinator)
+                .positionAdjacentToMainWindow(using: coordinator.windowController)
+        }
+    }
+}
+
+private struct GrindstoneCommands: Commands {
+    let coordinator: AppCoordinator
+
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Button(coordinator.preferences.isTasksPaneVisible ? "Hide Tasks Pane" : "Show Tasks Pane") {
+                coordinator.toggleTasksPane()
+            }
+            .keyboardShortcut("\\", modifiers: [.command])
+        }
+
+        CommandMenu("Reports") {
+            Button("View Report") {
+                coordinator.selectedReportDate = coordinator.plannerDisplayedDay
+                openWindow(id: SceneID.dayReport)
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+
+            Button("Past Reports…") {
+                openWindow(id: SceneID.pastReports)
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
         }
     }
 }

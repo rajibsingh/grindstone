@@ -9,61 +9,260 @@ final class TaskRepository {
         self.modelContext = modelContext
     }
 
-    func fetchAll() -> [PomodoroTask] {
-        let descriptor = FetchDescriptor<PomodoroTask>(
+    /// Fetches only tasks that can appear in an active day list (all recurring tasks plus
+    /// uncompleted one-off tasks), avoiding loading historical completed one-off rows into memory.
+    func fetchActiveCandidateTasks() -> [TaskItem] {
+        let predicate = #Predicate<TaskItem> { item in
+            item.isRecurring || !item.isCompleted
+        }
+        let descriptor = FetchDescriptor<TaskItem>(
+            predicate: predicate,
             sortBy: [SortDescriptor(\.createdAt, order: .forward)]
         )
         return (try? modelContext.fetch(descriptor)) ?? []
     }
 
-    func task(byID id: UUID) -> PomodoroTask? {
-        let predicate = #Predicate<PomodoroTask> { $0.id == id }
-        var descriptor = FetchDescriptor<PomodoroTask>(predicate: predicate)
+    func task(byID id: UUID) -> TaskItem? {
+        let predicate = #Predicate<TaskItem> { $0.id == id }
+        var descriptor = FetchDescriptor<TaskItem>(predicate: predicate)
         descriptor.fetchLimit = 1
         return (try? modelContext.fetch(descriptor))?.first
     }
 
-    func nextDefaultColor(preferredFirst: RGBAColor = .defaultFocusBlue) -> RGBAColor {
-        let existingColors = fetchAll().map(\.colorRGBA)
-        return RGBAColor.nextDistinctTaskColor(existing: existingColors, preferredFirst: preferredFirst)
-    }
+    /// Bounded query fetching only the `TaskCompletion` rows required to resolve `viewedDay`
+    /// relative to `today`:
+    /// - Completions whose `completedDate` falls on `viewedDay` (for the Completed section)
+    /// - For recurring tasks on Today: `scheduledDate` within `[today - 7d, today + 1d)`
+    /// - For recurring tasks on a past day: `scheduledDate` on `viewedDay`
+    /// - For future days: no recurring completions needed
+    func fetchRelevantCompletions(
+        forViewedDay viewedDay: Date,
+        today: Date,
+        calendar: Calendar = .current
+    ) -> [TaskCompletion] {
+        let viewedBounds = calendar.dayBounds(for: viewedDay)
+        let viewedStart = viewedBounds.start
+        let viewedEnd = viewedBounds.end
+        let todayStart = calendar.startOfDay(for: today)
 
-    @discardableResult
-    func seedDefaultTaskIfNeeded(defaultColor: RGBAColor = .defaultFocusBlue) -> [PomodoroTask] {
-        let existing = fetchAll()
-        if !existing.isEmpty {
-            return existing
+        let predicate: Predicate<TaskCompletion>
+        if viewedStart == todayStart {
+            let lookbackStart = calendar.date(byAdding: .day, value: -7, to: todayStart) ?? todayStart
+            predicate = #Predicate<TaskCompletion> { completion in
+                (completion.completedDate >= viewedStart && completion.completedDate < viewedEnd)
+                    || (completion.wasRecurring && completion.scheduledDate >= lookbackStart && completion.scheduledDate < viewedEnd)
+            }
+        } else if viewedStart < todayStart {
+            predicate = #Predicate<TaskCompletion> { completion in
+                (completion.completedDate >= viewedStart && completion.completedDate < viewedEnd)
+                    || (completion.wasRecurring && completion.scheduledDate >= viewedStart && completion.scheduledDate < viewedEnd)
+            }
+        } else {
+            predicate = #Predicate<TaskCompletion> { completion in
+                completion.completedDate >= viewedStart && completion.completedDate < viewedEnd
+            }
         }
-        let defaultTask = PomodoroTask(name: "Focus", colorRGBA: defaultColor)
-        modelContext.insert(defaultTask)
-        saveContext()
-        return [defaultTask]
+
+        let descriptor = FetchDescriptor<TaskCompletion>(
+            predicate: predicate,
+            sortBy: [SortDescriptor(\.completedAt, order: .forward)]
+        )
+        return (try? modelContext.fetch(descriptor)) ?? []
+    }
+
+    func fetchCompletions(onDay date: Date, calendar: Calendar = .current) -> [TaskCompletion] {
+        let bounds = calendar.dayBounds(for: date)
+        let start = bounds.start
+        let end = bounds.end
+        let predicate = #Predicate<TaskCompletion> { completion in
+            completion.completedDate >= start && completion.completedDate < end
+        }
+        let descriptor = FetchDescriptor<TaskCompletion>(
+            predicate: predicate,
+            sortBy: [SortDescriptor(\.completedAt, order: .forward)]
+        )
+        return (try? modelContext.fetch(descriptor)) ?? []
+    }
+
+    func completion(byID id: UUID) -> TaskCompletion? {
+        let predicate = #Predicate<TaskCompletion> { $0.id == id }
+        var descriptor = FetchDescriptor<TaskCompletion>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return (try? modelContext.fetch(descriptor))?.first
+    }
+
+    private func hasAnyCompletion(forTaskID taskID: UUID) -> Bool {
+        let predicate = #Predicate<TaskCompletion> { $0.taskID == taskID }
+        var descriptor = FetchDescriptor<TaskCompletion>(predicate: predicate)
+        descriptor.fetchLimit = 1
+        return ((try? modelContext.fetch(descriptor))?.isEmpty == false)
     }
 
     @discardableResult
-    func create(name: String, colorRGBA: RGBAColor) -> PomodoroTask {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let task = PomodoroTask(
-            name: trimmed.isEmpty ? "Untitled" : trimmed,
-            colorRGBA: colorRGBA
+    func createTask(
+        name: String,
+        details: String = "",
+        areaID: UUID,
+        dueDate: Date?,
+        isRecurring: Bool,
+        recurrence: TaskRecurrence?,
+        today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TaskItem {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDetails = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedToday = calendar.startOfDay(for: today)
+        let normalizedDue = isRecurring ? nil : calendar.startOfDay(for: dueDate ?? today)
+
+        let item = TaskItem(
+            name: trimmedName.isEmpty ? "Untitled Task" : trimmedName,
+            details: trimmedDetails,
+            areaID: areaID,
+            dueDate: normalizedDue,
+            isRecurring: isRecurring,
+            recurrence: isRecurring ? (recurrence ?? .daily) : nil,
+            recurrenceStartDate: normalizedToday
         )
-        modelContext.insert(task)
+        modelContext.insert(item)
         saveContext()
-        return task
+        return item
     }
 
-    func update(id: UUID, name: String, colorRGBA: RGBAColor) -> PomodoroTask? {
-        guard let task = task(byID: id) else { return nil }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        task.name = trimmed.isEmpty ? task.name : trimmed
-        task.colorRGBA = colorRGBA
+    @discardableResult
+    func updateTask(
+        id: UUID,
+        name: String,
+        details: String,
+        areaID: UUID,
+        dueDate: Date?,
+        isRecurring: Bool,
+        recurrence: TaskRecurrence?,
+        effectiveFromDay today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TaskItem? {
+        guard let item = task(byID: id) else { return nil }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDetails = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedToday = calendar.startOfDay(for: today)
+
+        let recurrenceChanged = (item.isRecurring != isRecurring)
+            || (isRecurring && item.recurrence != (recurrence ?? .daily))
+
+        item.name = trimmedName.isEmpty ? item.name : trimmedName
+        item.details = trimmedDetails
+        item.areaID = areaID
+        item.isRecurring = isRecurring
+        item.dueDate = isRecurring ? nil : calendar.startOfDay(for: dueDate ?? item.dueDate ?? today)
+        item.recurrence = isRecurring ? (recurrence ?? .daily) : nil
+        if isRecurring {
+            item.isCompleted = false
+        }
+
+        // When recurrence settings change, take effect from today forward without fabricating
+        // missed occurrences on past days (all past completion records stay intact).
+        if recurrenceChanged {
+            item.recurrenceStartDate = normalizedToday
+        }
+
         saveContext()
-        return task
+        return item
     }
 
-    func delete(id: UUID) {
-        guard let task = task(byID: id) else { return }
-        modelContext.delete(task)
+    /// Deletes a task. For recurring tasks with historical records, archives from `today` forward
+    /// so past records remain intact while disappearing from today and future days.
+    func deleteTask(id: UUID, today: Date = Date(), calendar: Calendar = .current) {
+        guard let item = task(byID: id) else { return }
+        if item.isRecurring {
+            let normalizedToday = calendar.startOfDay(for: today)
+            let createdTodayOrLater = calendar.startOfDay(for: item.recurrenceStartDate) >= normalizedToday
+            if createdTodayOrLater && !hasAnyCompletion(forTaskID: id) {
+                modelContext.delete(item)
+            } else {
+                item.archivedOnDay = normalizedToday
+            }
+        } else {
+            modelContext.delete(item)
+        }
+        saveContext()
+    }
+
+    @discardableResult
+    func completeTask(
+        task: TaskItemRecord,
+        area: AreaDescriptor,
+        scheduledDate: Date,
+        completedDate: Date,
+        completedAt: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TaskCompletion {
+        let normalizedScheduled = calendar.startOfDay(for: scheduledDate)
+        let normalizedCompleted = calendar.startOfDay(for: completedDate)
+        let completion = TaskCompletion(
+            taskID: task.id,
+            scheduledDate: normalizedScheduled,
+            completedDate: normalizedCompleted,
+            completedAt: completedAt,
+            taskNameSnapshot: task.name,
+            detailsSnapshot: task.details,
+            areaID: area.id,
+            areaNameSnapshot: area.name,
+            areaColorSnapshotRGBA: area.colorRGBA,
+            wasRecurring: task.isRecurring
+        )
+        modelContext.insert(completion)
+        if !task.isRecurring, let persisted = self.task(byID: task.id) {
+            persisted.isCompleted = true
+        }
+        saveContext()
+        return completion
+    }
+
+    func uncompleteTask(completionID: UUID) {
+        guard let record = completion(byID: completionID) else { return }
+        if !record.wasRecurring, let persisted = task(byID: record.taskID) {
+            persisted.isCompleted = false
+        }
+        modelContext.delete(record)
+        saveContext()
+    }
+
+    /// Updates a completed task's completion date (clamped to `<= today`).
+    @discardableResult
+    func updateCompletionDate(
+        completionID: UUID,
+        newCompletedDate: Date,
+        today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TaskCompletion? {
+        guard let record = completion(byID: completionID) else { return nil }
+        let normalizedToday = calendar.startOfDay(for: today)
+        let clamped = min(calendar.startOfDay(for: newCompletedDate), normalizedToday)
+        record.completedDate = clamped
+        saveContext()
+        return record
+    }
+
+    /// Persists the user's manual drag-reordered sequence for only the reordered task IDs.
+    func updateManualSortOrder(orderedTaskIDs: [UUID]) {
+        guard !orderedTaskIDs.isEmpty else { return }
+        let idSet = Set(orderedTaskIDs)
+        let predicate = #Predicate<TaskItem> { idSet.contains($0.id) }
+        let affected = (try? modelContext.fetch(FetchDescriptor<TaskItem>(predicate: predicate))) ?? []
+        let byID = Dictionary(uniqueKeysWithValues: affected.map { ($0.id, $0) })
+        for (index, id) in orderedTaskIDs.enumerated() {
+            byID[id]?.manualSortOrder = index
+        }
+        saveContext()
+    }
+
+    /// Reassigns all tasks belonging to a deleted Area onto the default fallback Area.
+    func reassignTasks(fromAreaID: UUID, toAreaID: UUID) {
+        let predicate = #Predicate<TaskItem> { $0.areaID == fromAreaID }
+        let affected = (try? modelContext.fetch(FetchDescriptor<TaskItem>(predicate: predicate))) ?? []
+        guard !affected.isEmpty else { return }
+        for item in affected {
+            item.areaID = toAreaID
+        }
         saveContext()
     }
 

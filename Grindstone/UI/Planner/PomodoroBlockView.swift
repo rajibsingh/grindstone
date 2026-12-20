@@ -1,28 +1,40 @@
 import SwiftUI
 
-/// Renders a tracked Task block on the Planner timeline in its Task's current color,
-/// with inline Pause bands, live growth when active, and top/bottom edge resizing + edit/delete
-/// actions for completed sessions.
+/// Renders a tracked Activity block on the Planner timeline in its Activity's current color,
+/// with inline Pause bands, live growth when active, and full drag-move, top/bottom edge resizing,
+/// selection, exact-time editing, and delete actions for completed sessions.
 struct PomodoroBlockView: View {
     let block: PlannerTrackedBlock
     let displayRange: TimeRange
-    let tasks: [TaskDescriptor]
+    let activities: [ActivityDescriptor]
     let pauseColor: Color
     let blockHeight: CGFloat
-    let onSaveEdits: (_ task: TaskDescriptor?, _ notes: String) -> Void
-    let onDelete: () -> Void
+    let isSelected: Bool
+    let dayStart: Date
+    let dayEnd: Date
+    let occupiedRanges: [TimeRange]
+    let onSelect: () -> Void
+    let onSaveEdits: (_ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
+    let onRequestDelete: () -> Void
+    let onMoveChanged: (_ dragDeltaY: CGFloat) -> Void
+    let onMoveEnded: () -> Void
     let onResizeChanged: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
-    let onResizeEnded: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
+    let onResizeEnded: () -> Void
 
     @State private var isInspectorPresented = false
     @State private var isHovered = false
+    @State private var activeDragStartY: CGFloat?
 
-    private var taskColor: Color {
+    private var activityColor: Color {
         block.colorRGBA.color
     }
 
     private var totalDuration: TimeInterval {
         max(1, block.end.timeIntervalSince(block.start))
+    }
+
+    private var showShortBlockActionPill: Bool {
+        !block.isLive && blockHeight < 18 && (isHovered || isSelected)
     }
 
     var body: some View {
@@ -40,17 +52,49 @@ struct PomodoroBlockView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
-                    taskColor.opacity(block.isLive ? 0.85 : (isHovered ? 0.8 : 0.55)),
-                    lineWidth: block.isLive ? 1.5 : 1
+                    isSelected && !block.isLive
+                        ? Color.accentColor.opacity(0.95)
+                        : activityColor.opacity(block.isLive ? 0.85 : (isHovered ? 0.8 : 0.55)),
+                    lineWidth: (isSelected && !block.isLive) ? 1.75 : (block.isLive ? 1.5 : 1)
                 )
         )
+        .overlay(alignment: .trailing) {
+            if showShortBlockActionPill {
+                hoverActionButtons
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(.regularMaterial)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(.separator.opacity(0.6), lineWidth: 0.75)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
+                    .padding(.trailing, 6)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hovering in
             isHovered = hovering
         }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                if !block.isLive {
+                    onSelect()
+                    isInspectorPresented = true
+                }
+            }
+        )
         .onTapGesture {
-            isInspectorPresented = true
+            if block.isLive {
+                isInspectorPresented = true
+            } else {
+                onSelect()
+            }
         }
+        .gesture(bodyMoveGesture)
         .overlay(alignment: .top) {
             if !block.isLive {
                 TimelineResizeHandle(
@@ -74,25 +118,49 @@ struct PomodoroBlockView: View {
         .contextMenu {
             if !block.isLive {
                 Button("Edit Session…") {
+                    onSelect()
                     isInspectorPresented = true
                 }
                 Divider()
                 Button("Delete Session", role: .destructive) {
-                    onDelete()
+                    onRequestDelete()
                 }
             }
         }
-        .help("\(block.taskName) · \(compactRangeText)")
+        .help("\(block.activityName) · \(compactRangeText)")
         .popover(isPresented: $isInspectorPresented, arrowEdge: .trailing) {
             PomodoroSessionInspectorPopover(
                 block: block,
-                tasks: tasks,
+                activities: activities,
                 pauseColor: pauseColor,
+                dayStart: dayStart,
+                dayEnd: dayEnd,
+                occupiedRanges: occupiedRanges,
                 onSave: onSaveEdits,
-                onDelete: onDelete,
+                onRequestDelete: onRequestDelete,
                 onDismiss: { isInspectorPresented = false }
             )
         }
+    }
+
+    private var bodyMoveGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named("planner-grid"))
+            .onChanged { value in
+                guard !block.isLive else { return }
+                if activeDragStartY == nil {
+                    activeDragStartY = value.startLocation.y
+                    onSelect()
+                }
+                let deltaY = value.location.y - (activeDragStartY ?? value.startLocation.y)
+                onMoveChanged(deltaY)
+            }
+            .onEnded { _ in
+                guard !block.isLive else { return }
+                let wasActive = activeDragStartY != nil
+                activeDragStartY = nil
+                guard wasActive else { return }
+                onMoveEnded()
+            }
     }
 
     private var segmentsBackground: some View {
@@ -110,7 +178,7 @@ struct PomodoroBlockView: View {
 
     @ViewBuilder
     private func segmentSlice(_ segment: PlannerBlockSegment) -> some View {
-        let color = segment.kind == .pause ? pauseColor : taskColor
+        let color = segment.kind == .pause ? pauseColor : activityColor
         HStack(spacing: 0) {
             Rectangle()
                 .fill(color)
@@ -126,62 +194,71 @@ struct PomodoroBlockView: View {
         if blockHeight < 13 {
             EmptyView()
         } else if blockHeight < 22 {
+            compactRow
+        } else {
+            standardRow
+        }
+    }
+
+    private var compactRow: some View {
+        HStack(spacing: 5) {
+            Text(block.activityName)
+                .font(.caption2)
+                .fontWeight(.semibold)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if (isHovered || isSelected) && !block.isLive && !showShortBlockActionPill {
+                hoverActionButtons
+            } else {
+                Text(compactRangeText)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private var standardRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Text(block.taskName)
-                    .font(.caption2)
+                Text(block.activityName)
+                    .font(.caption)
                     .fontWeight(.semibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+
+                if block.isLive {
+                    Text(block.isPaused ? "Paused" : "Live")
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule()
+                                .fill((block.isPaused ? pauseColor : activityColor).opacity(0.22))
+                        )
+                        .foregroundStyle(block.isPaused ? pauseColor : activityColor)
+                }
+
                 Spacer(minLength: 4)
-                if isHovered && !block.isLive {
+
+                if (isHovered || isSelected) && !block.isLive {
                     hoverActionButtons
-                } else {
-                    Text(compactRangeText)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(block.taskName)
-                        .font(.caption)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
 
-                    if block.isLive {
-                        Text(block.isPaused ? "Paused" : "Live")
-                            .font(.system(size: 9, weight: .semibold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule()
-                                    .fill((block.isPaused ? pauseColor : taskColor).opacity(0.22))
-                            )
-                            .foregroundStyle(block.isPaused ? pauseColor : taskColor)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if isHovered && !block.isLive {
-                        hoverActionButtons
-                    }
-                }
-
-                Text(compactRangeText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
+            Text(compactRangeText)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
         }
     }
 
     private var hoverActionButtons: some View {
         HStack(spacing: 4) {
             Button {
+                onSelect()
                 isInspectorPresented = true
             } label: {
                 Image(systemName: "pencil")
@@ -192,7 +269,7 @@ struct PomodoroBlockView: View {
             .buttonStyle(.plain)
             .help("Edit session")
 
-            Button(action: onDelete) {
+            Button(action: onRequestDelete) {
                 Image(systemName: "trash")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)

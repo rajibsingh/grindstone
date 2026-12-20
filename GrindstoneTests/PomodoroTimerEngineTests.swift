@@ -28,8 +28,8 @@ struct PomodoroTimerEngineTests {
             snapshotStore: InMemorySnapshotStore(),
             nowProvider: { now }
         )
-        let task = TaskDescriptor(id: UUID(), name: "Coding", colorRGBA: .defaultFocusBlue)
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Coding", colorRGBA: .defaultFocusBlue)
+        engine.bootstrap(with: [activity])
 
         #expect(!engine.isRunning)
         #expect(!engine.hasActiveSession)
@@ -76,8 +76,8 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let task = TaskDescriptor(id: UUID(), name: "Writing")
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Writing")
+        engine.bootstrap(with: [activity])
         engine.sessionNotes = "Drafting outline"
         engine.play()
 
@@ -102,8 +102,8 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let task = TaskDescriptor(id: UUID(), name: "Design", colorRGBA: RGBAColor.taskPalette[2])
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Design", colorRGBA: RGBAColor.activityPalette[2])
+        engine.bootstrap(with: [activity])
 
         // 45 seconds -> ignored
         engine.play()
@@ -113,16 +113,16 @@ struct PomodoroTimerEngineTests {
         #expect(recorded.isEmpty)
         #expect(!engine.hasActiveSession)
 
-        // 10 minutes -> logged with taskID, color snapshot, and trimmed notes
+        // 10 minutes -> logged with activityID, color snapshot, and trimmed notes
         engine.sessionNotes = "  Finished wireframes  "
         engine.play()
         now = now.addingTimeInterval(600)
         let loggedLong = engine.stopAndLog()
         #expect(loggedLong)
         #expect(recorded.count == 1)
-        #expect(recorded[0].taskID == task.id)
-        #expect(recorded[0].taskNameSnapshot == "Design")
-        #expect(recorded[0].colorSnapshotRGBA == task.colorRGBA)
+        #expect(recorded[0].activityID == activity.id)
+        #expect(recorded[0].activityNameSnapshot == "Design")
+        #expect(recorded[0].colorSnapshotRGBA == activity.colorRGBA)
         #expect(recorded[0].durationSeconds == 600)
         #expect(recorded[0].notes == "Finished wireframes")
         #expect(engine.sessionNotes.isEmpty)
@@ -142,8 +142,8 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let task = TaskDescriptor(id: UUID(), name: "Engineering")
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Engineering")
+        engine.bootstrap(with: [activity])
         engine.play()
 
         // User answers collision prompt 20s after scheduledBlockStart
@@ -158,8 +158,8 @@ struct PomodoroTimerEngineTests {
         #expect(recorded[0].durationSeconds == 600)
     }
 
-    @Test("Switching tasks logs active session >= 1 min and loads new task paused without auto-start")
-    func switchTaskLogsElapsedAndWaitsPaused() {
+    @Test("Switching activities logs active session >= 1 min and loads new activity paused without auto-start")
+    func switchActivityLogsElapsedAndWaitsPaused() {
         var now = Date(timeIntervalSince1970: 1_700_000_000)
         let engine = PomodoroTimerEngine(
             snapshotStore: InMemorySnapshotStore(),
@@ -169,21 +169,21 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let taskA = TaskDescriptor(id: UUID(), name: "Task A", colorRGBA: RGBAColor.taskPalette[0])
-        let taskB = TaskDescriptor(id: UUID(), name: "Task B", colorRGBA: RGBAColor.taskPalette[1])
-        engine.bootstrap(with: [taskA, taskB])
+        let activityA = ActivityDescriptor(id: UUID(), name: "Activity A", colorRGBA: RGBAColor.activityPalette[0])
+        let activityB = ActivityDescriptor(id: UUID(), name: "Activity B", colorRGBA: RGBAColor.activityPalette[1])
+        engine.bootstrap(with: [activityA, activityB])
 
         engine.sessionNotes = "Refactored auth"
         engine.play()
         now = now.addingTimeInterval(420) // 7 min
-        engine.selectTask(taskB)
+        engine.selectActivity(activityB)
 
         #expect(recorded.count == 1)
-        #expect(recorded[0].taskID == taskA.id)
+        #expect(recorded[0].activityID == activityA.id)
         #expect(recorded[0].durationSeconds == 420)
         #expect(recorded[0].notes == "Refactored auth")
 
-        #expect(engine.selectedTask?.id == taskB.id)
+        #expect(engine.selectedActivity?.id == activityB.id)
         #expect(!engine.isRunning)
         #expect(!engine.hasActiveSession)
         #expect(engine.elapsedSeconds == 0)
@@ -202,8 +202,8 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let task = TaskDescriptor(id: UUID(), name: "Writing")
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Writing")
+        engine.bootstrap(with: [activity])
         engine.play()
 
         // Track 4 min, pause 3 min, resume and track 6 min.
@@ -239,8 +239,8 @@ struct PomodoroTimerEngineTests {
         var recorded: [CompletedSessionPayload] = []
         engine.onRecordSession = { recorded.append($0) }
 
-        let task = TaskDescriptor(id: UUID(), name: "Coding")
-        engine.bootstrap(with: [task])
+        let activity = ActivityDescriptor(id: UUID(), name: "Coding")
+        engine.bootstrap(with: [activity])
         engine.play()
 
         // Track 2 min, pause 45s (< 1 min), resume, track 2 min, stop
@@ -264,10 +264,10 @@ struct PomodoroTimerEngineTests {
     func quitAndRelaunchRestoresPausedCountUpState() {
         let snapshotStore = InMemorySnapshotStore()
         var now = Date(timeIntervalSince1970: 1_700_000_000)
-        let task = TaskDescriptor(id: UUID(), name: "Deep Work")
+        let activity = ActivityDescriptor(id: UUID(), name: "Deep Work")
 
         let engine1 = PomodoroTimerEngine(snapshotStore: snapshotStore, nowProvider: { now })
-        engine1.bootstrap(with: [task])
+        engine1.bootstrap(with: [activity])
         engine1.sessionNotes = "Halfway through API tests"
         engine1.play()
         now = now.addingTimeInterval(330) // 5m 30s
@@ -279,11 +279,11 @@ struct PomodoroTimerEngineTests {
         // Relaunch 1 hour later
         now = now.addingTimeInterval(3600)
         let engine2 = PomodoroTimerEngine(snapshotStore: snapshotStore, nowProvider: { now })
-        engine2.bootstrap(with: [task])
+        engine2.bootstrap(with: [activity])
 
         #expect(!engine2.isRunning)
         #expect(engine2.hasActiveSession)
-        #expect(engine2.selectedTask?.id == task.id)
+        #expect(engine2.selectedActivity?.id == activity.id)
         #expect(engine2.sessionNotes == "Halfway through API tests")
         #expect(engine2.primaryControlTitle == "Resume")
         #expect(abs(engine2.elapsedSeconds - 330) < 0.01)

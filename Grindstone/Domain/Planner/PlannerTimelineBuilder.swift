@@ -1,13 +1,13 @@
 import Foundation
 
 /// Pure builder that transforms persisted tracked sessions and any live count-up timer block
-/// into 24-hour Planner blocks colored by each task's current color with inline Pause bands.
+/// into 24-hour Planner blocks colored by each activity's current color with inline Pause bands.
 enum PlannerTimelineBuilder {
     static func buildTrackedBlocks(
         forDay dayDate: Date,
         now: Date,
         sessions: [FocusSessionRecord],
-        tasksByID: [UUID: TaskDescriptor],
+        activitiesByID: [UUID: ActivityDescriptor],
         liveBlock: LiveTimerBlock?,
         calendar: Calendar = .current
     ) -> [PlannerTrackedBlock] {
@@ -21,7 +21,7 @@ enum PlannerTimelineBuilder {
             .sorted { $0.startedAt < $1.startedAt }
 
         for session in trackedSessions {
-            let color = session.resolvedColorRGBA(tasksByID: tasksByID)
+            let color = session.resolvedColorRGBA(activitiesByID: activitiesByID)
             let segments = carveSegments(
                 idPrefix: "session-\(session.id.uuidString)",
                 start: session.startedAt,
@@ -31,8 +31,8 @@ enum PlannerTimelineBuilder {
             if let block = makeClampedBlock(
                 id: "session-\(session.id.uuidString)",
                 sessionID: session.id,
-                taskID: session.taskID,
-                taskName: session.taskNameSnapshot,
+                activityID: session.activityID,
+                activityName: session.activityNameSnapshot,
                 colorRGBA: color,
                 isLive: false,
                 isPaused: false,
@@ -47,7 +47,7 @@ enum PlannerTimelineBuilder {
 
         // 2. Live growing block (starts at startedAt and grows downward to `now`).
         if let live = liveBlock {
-            let resolvedColor = tasksByID[live.taskID]?.colorRGBA ?? live.colorRGBA
+            let resolvedColor = activitiesByID[live.activityID]?.colorRGBA ?? live.colorRGBA
             let effectiveEnd = max(live.startedAt.addingTimeInterval(1), live.currentEnd)
             let segments = carveSegments(
                 idPrefix: "live",
@@ -58,8 +58,8 @@ enum PlannerTimelineBuilder {
             if let block = makeClampedBlock(
                 id: "live-active-session",
                 sessionID: nil,
-                taskID: live.taskID,
-                taskName: live.taskName,
+                activityID: live.activityID,
+                activityName: live.activityName,
                 colorRGBA: resolvedColor,
                 isLive: true,
                 isPaused: live.isPaused,
@@ -129,8 +129,8 @@ enum PlannerTimelineBuilder {
     private static func makeClampedBlock(
         id: String,
         sessionID: UUID?,
-        taskID: UUID?,
-        taskName: String,
+        activityID: UUID?,
+        activityName: String,
         colorRGBA: RGBAColor,
         isLive: Bool,
         isPaused: Bool,
@@ -158,8 +158,8 @@ enum PlannerTimelineBuilder {
         return PlannerTrackedBlock(
             id: id,
             sessionID: sessionID,
-            taskID: taskID,
-            taskName: taskName,
+            activityID: activityID,
+            activityName: activityName,
             colorRGBA: colorRGBA,
             isLive: isLive,
             isPaused: isPaused,

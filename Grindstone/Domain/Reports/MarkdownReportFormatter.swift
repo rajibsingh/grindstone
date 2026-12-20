@@ -6,60 +6,91 @@ enum MarkdownReportFormatter {
         locale: Locale = .current,
         timeZone: TimeZone = .current
     ) -> String {
-        let dateFormatter = DateFormatter()
-        dateFormatter.locale = locale
-        dateFormatter.timeZone = timeZone
-        dateFormatter.dateStyle = .long
-        dateFormatter.timeStyle = .none
-
-        let timeFormatter = DateFormatter()
-        timeFormatter.locale = locale
-        timeFormatter.timeZone = timeZone
-        timeFormatter.dateStyle = .none
-        timeFormatter.timeStyle = .short
+        let dateFormatter = DateFormatterCache.shared.formatter(
+            dateStyle: .long,
+            timeStyle: .none,
+            locale: locale,
+            timeZone: timeZone
+        )
+        let timeFormatter = DateFormatterCache.shared.formatter(
+            dateStyle: .none,
+            timeStyle: .short,
+            locale: locale,
+            timeZone: timeZone
+        )
 
         let dateHeading = dateFormatter.string(from: summary.date)
-        let sessionCountLabel = summary.trackedSessionCount == 1 ? "1 session" : "\(summary.trackedSessionCount) sessions"
-
-        var summaryMetrics = "**Tracked Work:** \(summary.formattedTotalTracked) (\(sessionCountLabel))"
-        if summary.manualBlockCount > 0 {
+        let summaryMetrics: String
+        if summary.isFutureSchedule {
             let blockLabel = summary.manualBlockCount == 1 ? "1 block" : "\(summary.manualBlockCount) blocks"
-            summaryMetrics += " · **Other Work:** \(summary.formattedTotalManual) (\(blockLabel))"
-        }
-        if summary.totalPausedSeconds > 0 {
-            summaryMetrics += " · **Paused:** \(summary.formattedTotalPaused)"
+            summaryMetrics = "**Scheduled Work:** \(summary.formattedTotalManual) (\(blockLabel))"
+        } else {
+            let sessionCountLabel = summary.trackedSessionCount == 1 ? "1 session" : "\(summary.trackedSessionCount) sessions"
+            var metrics = "**Tracked Work:** \(summary.formattedTotalTracked) (\(sessionCountLabel))"
+            if summary.manualBlockCount > 0 {
+                let blockLabel = summary.manualBlockCount == 1 ? "1 block" : "\(summary.manualBlockCount) blocks"
+                metrics += " · **Other Work:** \(summary.formattedTotalManual) (\(blockLabel))"
+            }
+            if summary.totalPausedSeconds > 0 {
+                metrics += " · **Paused:** \(summary.formattedTotalPaused)"
+            }
+            if !summary.completedTasks.isEmpty {
+                let taskLabel = summary.completedTaskCount == 1 ? "1 task" : "\(summary.completedTaskCount) tasks"
+                metrics += " · **Completed Tasks:** \(taskLabel)"
+            }
+            summaryMetrics = metrics
         }
 
         var lines: [String] = [
             "# Daily Report — \(dateHeading)",
             "",
-            summaryMetrics,
-            "",
-            "| Time | Task | Type | Duration | Notes |",
-            "| --- | --- | --- | --- | --- |"
+            summaryMetrics
         ]
 
-        for entry in summary.entries {
-            switch entry {
-            case .session(let session):
-                let start = timeFormatter.string(from: session.startedAt)
-                let end = timeFormatter.string(from: session.endedAt)
-                let timeCell = start == end ? start : "\(start) – \(end)"
-                let taskCell = escapeCell(session.taskNameSnapshot)
-                let typeCell = session.isLegacyRest ? "Legacy Rest" : "Tracked"
-                let durationCell = DurationFormatter.humanReadable(seconds: session.durationSeconds)
-                let notesCell = escapeCell(combinedNotes(for: session, timeFormatter: timeFormatter))
+        if !summary.entries.isEmpty || summary.completedTasks.isEmpty {
+            lines.append("")
+            lines.append("| Time | Area | Activity | Type | Duration | Notes |")
+            lines.append("| --- | --- | --- | --- | --- | --- |")
 
-                lines.append("| \(timeCell) | \(taskCell) | \(typeCell) | \(durationCell) | \(notesCell) |")
+            for entry in summary.entries {
+                switch entry {
+                case .session(let session):
+                    let start = timeFormatter.string(from: session.startedAt)
+                    let end = timeFormatter.string(from: session.endedAt)
+                    let timeCell = start == end ? start : "\(start) – \(end)"
+                    let areaCell = escapeCell(summary.sessionAreaNames[session.id] ?? session.areaNameSnapshot ?? "")
+                    let activityCell = escapeCell(session.activityNameSnapshot)
+                    let typeCell = session.isLegacyRest ? "Legacy Rest" : "Tracked"
+                    let durationCell = DurationFormatter.humanReadable(seconds: session.durationSeconds)
+                    let notesCell = escapeCell(combinedNotes(for: session, timeFormatter: timeFormatter))
 
-            case .manualBlock(let block):
-                let start = timeFormatter.string(from: block.startedAt)
-                let end = timeFormatter.string(from: block.endedAt)
-                let timeCell = start == end ? start : "\(start) – \(end)"
-                let taskCell = escapeCell(block.title)
-                let durationCell = DurationFormatter.humanReadable(seconds: block.durationSeconds)
+                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) | \(notesCell) |")
 
-                lines.append("| \(timeCell) | \(taskCell) | Manual | \(durationCell) |  |")
+                case .manualBlock(let block):
+                    let start = timeFormatter.string(from: block.startedAt)
+                    let end = timeFormatter.string(from: block.endedAt)
+                    let timeCell = start == end ? start : "\(start) – \(end)"
+                    let activityCell = escapeCell(block.title)
+                    let typeCell = summary.isFutureSchedule ? "Scheduled" : "Manual"
+                    let durationCell = DurationFormatter.humanReadable(seconds: block.durationSeconds)
+
+                    lines.append("| \(timeCell) |  | \(activityCell) | \(typeCell) | \(durationCell) |  |")
+                }
+            }
+        }
+
+        if !summary.completedTasks.isEmpty {
+            lines.append("")
+            lines.append("## Completed Tasks")
+            lines.append("")
+            lines.append("| Task | Area | Notes |")
+            lines.append("| --- | --- | --- |")
+
+            for task in summary.completedTasks {
+                let taskCell = escapeCell(task.name)
+                let areaCell = escapeCell(task.areaName)
+                let notesCell = escapeCell(task.details)
+                lines.append("| \(taskCell) | \(areaCell) | \(notesCell) |")
             }
         }
 

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Codable sRGB color representation for per-task colors and Pause color preferences.
+/// Codable sRGB color representation for per-activity colors and Pause color preferences.
 /// Gray and amber tones are reserved for paused intervals.
 struct RGBAColor: Codable, Equatable, Hashable, Sendable {
     let red: Double
@@ -12,8 +12,8 @@ struct RGBAColor: Codable, Equatable, Hashable, Sendable {
     static let defaultFocusBlue = RGBAColor(red: 0.0, green: 0.478, blue: 1.0, alpha: 1.0)
     static let defaultPauseAmber = RGBAColor(red: 0.850, green: 0.635, blue: 0.235, alpha: 1.0)
 
-    /// Curated distinct palette for tasks (deliberately excludes gray and amber reserved for pauses).
-    static let taskPalette: [RGBAColor] = [
+    /// Curated distinct palette for activities (deliberately excludes gray and amber reserved for pauses).
+    static let activityPalette: [RGBAColor] = [
         RGBAColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 1.0), // Blue
         RGBAColor(red: 0.055, green: 0.647, blue: 0.643, alpha: 1.0), // Teal
         RGBAColor(red: 0.204, green: 0.780, blue: 0.349, alpha: 1.0), // Green
@@ -24,15 +24,15 @@ struct RGBAColor: Codable, Equatable, Hashable, Sendable {
         RGBAColor(red: 0.196, green: 0.678, blue: 0.902, alpha: 1.0)  // Sky
     ]
 
-    static func nextDistinctTaskColor(existing: [RGBAColor], preferredFirst: RGBAColor = .defaultFocusBlue) -> RGBAColor {
+    static func nextDistinctAreaColor(existing: [RGBAColor], preferredFirst: RGBAColor = .defaultFocusBlue) -> RGBAColor {
         if existing.isEmpty {
             return preferredFirst
         }
         let used = Set(existing)
-        if let unused = taskPalette.first(where: { !used.contains($0) }) {
+        if let unused = activityPalette.first(where: { !used.contains($0) }) {
             return unused
         }
-        return taskPalette[existing.count % taskPalette.count]
+        return activityPalette[existing.count % activityPalette.count]
     }
 
     var color: Color {

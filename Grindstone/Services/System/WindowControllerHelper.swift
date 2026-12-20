@@ -1,8 +1,103 @@
 import AppKit
 import SwiftUI
 
+/// Pure layout helper for positioning secondary windows adjacent to the main window:
+/// places the window to the left of the anchor window when room allows, flipping to the
+/// right if there isn't enough room on the left, top-aligned and clamped to `visibleFrame`.
+enum SecondaryWindowPlacement {
+    static func adjacentOrigin(
+        for windowSize: NSSize,
+        relativeTo anchorFrame: NSRect,
+        in visibleFrame: NSRect,
+        existingOrigins: [NSPoint] = [],
+        gap: CGFloat = 12,
+        cascadeStep: CGFloat = 24
+    ) -> NSPoint {
+        let leftX = anchorFrame.minX - gap - windowSize.width
+        let rightX = anchorFrame.maxX + gap
+        let fitsOnLeft = leftX >= visibleFrame.minX
+        let fitsOnRight = rightX + windowSize.width <= visibleFrame.maxX
+
+        let placedOnLeft: Bool
+        var x: CGFloat
+        if fitsOnLeft {
+            x = leftX
+            placedOnLeft = true
+        } else if fitsOnRight {
+            x = rightX
+            placedOnLeft = false
+        } else {
+            let spaceLeft = anchorFrame.minX - visibleFrame.minX
+            let spaceRight = visibleFrame.maxX - anchorFrame.maxX
+            if spaceLeft >= spaceRight {
+                x = visibleFrame.minX
+                placedOnLeft = true
+            } else {
+                x = max(visibleFrame.minX, visibleFrame.maxX - windowSize.width)
+                placedOnLeft = false
+            }
+        }
+
+        var y = anchorFrame.maxY - windowSize.height
+        var candidate = clamp(origin: NSPoint(x: x, y: y), size: windowSize, in: visibleFrame)
+
+        // Gently cascade if another secondary window is already open at the exact same spot.
+        let stepX: CGFloat = placedOnLeft ? -cascadeStep : cascadeStep
+        for _ in 0..<6 {
+            let collides = existingOrigins.contains { existing in
+                abs(existing.x - candidate.x) < 6 && abs(existing.y - candidate.y) < 6
+            }
+            guard collides else { break }
+            x = candidate.x + stepX
+            y = candidate.y - cascadeStep
+            let next = clamp(origin: NSPoint(x: x, y: y), size: windowSize, in: visibleFrame)
+            if next == candidate { break }
+            candidate = next
+        }
+
+        return candidate
+    }
+
+    private static func clamp(origin: NSPoint, size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        let maxX = max(visibleFrame.minX, visibleFrame.maxX - size.width)
+        let maxY = max(visibleFrame.minY, visibleFrame.maxY - size.height)
+        return NSPoint(
+            x: min(max(origin.x, visibleFrame.minX), maxX),
+            y: min(max(origin.y, visibleFrame.minY), maxY)
+        )
+    }
+
+    /// Computes the resized main window frame when expanding/collapsing the right-hand Tasks pane,
+    /// keeping the right edge anchored so the top-right sticky sidebar never drifts off-screen.
+    static func resizedFrameForSidePane(
+        currentFrame: NSRect,
+        visibleFrame: NSRect,
+        isExpanding: Bool,
+        paneWidth: CGFloat = 340,
+        minCollapsedWidth: CGFloat = 360
+    ) -> NSRect {
+        let delta = isExpanding ? paneWidth : -paneWidth
+        let minWidth = isExpanding ? (minCollapsedWidth + 280) : minCollapsedWidth
+        let targetWidth = min(visibleFrame.width, max(minWidth, currentFrame.width + delta))
+        let widthChange = targetWidth - currentFrame.width
+
+        // Keep right edge anchored so expanding grows leftward and collapsing shrinks rightward.
+        var newX = currentFrame.origin.x - widthChange
+        let maxX = max(visibleFrame.minX, visibleFrame.maxX - targetWidth)
+        newX = min(max(newX, visibleFrame.minX), maxX)
+
+        return NSRect(
+            x: newX,
+            y: currentFrame.origin.y,
+            width: targetWidth,
+            height: currentFrame.height
+        )
+    }
+}
+
 /// Controls the main Grindstone NSWindow's always-on-top level, Spaces visibility,
-/// initial top-right screen placement, and global Show/Hide toggling.
+/// initial top-right screen placement, global Show/Hide toggling, and adjacent placement
+/// for secondary windows.
 @MainActor
 final class MainWindowController {
     private weak var window: NSWindow?
@@ -11,25 +106,39 @@ final class MainWindowController {
 
     func attach(window: NSWindow, alwaysOnTop: Bool) {
         let isNewWindow = self.window !== window
-        self.window = window
-        self.currentAlwaysOnTop = alwaysOnTop
-
-        configureAppearance(of: window)
-        applyAlwaysOnTop(alwaysOnTop)
-
-        if isNewWindow && !hasPositionedInitially {
-            hasPositionedInitially = true
-            positionTopRight(window: window)
+        if isNewWindow {
+            self.window = window
+            configureAppearance(of: window)
+            applyAlwaysOnTop(alwaysOnTop, force: true)
+            if !hasPositionedInitially {
+                hasPositionedInitially = true
+                positionTopRight(window: window)
+            }
+        } else if alwaysOnTop != currentAlwaysOnTop {
+            applyAlwaysOnTop(alwaysOnTop, force: false)
         }
     }
 
-    func applyAlwaysOnTop(_ enabled: Bool) {
+    func applyAlwaysOnTop(_ enabled: Bool, force: Bool = false) {
+        guard force || enabled != currentAlwaysOnTop else { return }
         currentAlwaysOnTop = enabled
         guard let window else { return }
         window.level = enabled ? .floating : .normal
         window.collectionBehavior = enabled
             ? [.canJoinAllSpaces, .fullScreenAuxiliary]
             : [.managed]
+    }
+
+    func adjustWidthForTasksPane(visible: Bool, paneWidth: CGFloat = 340) {
+        guard let window else { return }
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        let targetFrame = SecondaryWindowPlacement.resizedFrameForSidePane(
+            currentFrame: window.frame,
+            visibleFrame: screen.visibleFrame,
+            isExpanding: visible,
+            paneWidth: paneWidth
+        )
+        window.setFrame(targetFrame, display: true, animate: true)
     }
 
     func toggleVisibility() {
@@ -44,6 +153,25 @@ final class MainWindowController {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
         }
+    }
+
+    /// Positions a newly opened secondary window to the left of the main window,
+    /// flipping to the right if there is not enough room on the left.
+    func positionSecondaryWindow(_ secondaryWindow: NSWindow) {
+        guard let anchorWindow = window, anchorWindow !== secondaryWindow else { return }
+        guard let screen = anchorWindow.screen ?? secondaryWindow.screen ?? NSScreen.main else { return }
+
+        let existingOrigins = NSApp.windows
+            .filter { $0 !== secondaryWindow && $0 !== anchorWindow && $0.isVisible && $0.canBecomeKey }
+            .map(\.frame.origin)
+
+        let origin = SecondaryWindowPlacement.adjacentOrigin(
+            for: secondaryWindow.frame.size,
+            relativeTo: anchorWindow.frame,
+            in: screen.visibleFrame,
+            existingOrigins: existingOrigins
+        )
+        secondaryWindow.setFrameOrigin(origin)
     }
 
     private func configureAppearance(of window: NSWindow) {
@@ -96,5 +224,74 @@ struct MainWindowAccessor: NSViewRepresentable {
                 onAttach?(window)
             }
         }
+    }
+}
+
+/// Invisible NSView bridge that positions a secondary window adjacent to the main window
+/// whenever it opens (including when a singleton window like Past Reports or Settings reopens).
+struct SecondaryWindowAccessor: NSViewRepresentable {
+    let controller: MainWindowController
+
+    func makeNSView(context: Context) -> NSView {
+        let view = SecondaryWindowObservingView()
+        view.controller = controller
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let view = nsView as? SecondaryWindowObservingView else { return }
+        view.controller = controller
+        view.positionIfNeeded()
+    }
+
+    private final class SecondaryWindowObservingView: NSView {
+        weak var controller: MainWindowController?
+        private weak var lastPositionedWindow: NSWindow?
+        nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
+
+        deinit {
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            positionIfNeeded()
+        }
+
+        func positionIfNeeded() {
+            guard let window, let controller else { return }
+            guard lastPositionedWindow !== window else { return }
+            lastPositionedWindow = window
+
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+                self.closeObserver = nil
+            }
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.lastPositionedWindow = nil
+                }
+            }
+
+            controller.positionSecondaryWindow(window)
+            // Re-apply once on the next main runloop turn in case SwiftUI adjusts size
+            // or applies default centering right after the window is created.
+            DispatchQueue.main.async { [weak window, weak controller] in
+                guard let window, let controller, window.isVisible else { return }
+                controller.positionSecondaryWindow(window)
+            }
+        }
+    }
+}
+
+extension View {
+    func positionAdjacentToMainWindow(using controller: MainWindowController) -> some View {
+        background(SecondaryWindowAccessor(controller: controller))
     }
 }

@@ -3,14 +3,19 @@ import SwiftUI
 /// Read-only Daily Report window (editing and deleting of blocks is done in the Planner View).
 struct DayReportWindowView: View {
     let coordinator: AppCoordinator
-    let date: Date
 
     @State private var isExportSheetPresented = false
+
+    private var date: Date {
+        coordinator.selectedReportDate
+    }
 
     private var summary: DailyReportSummary {
         _ = coordinator.sessionsRevision
         _ = coordinator.manualBlocksRevision
-        _ = coordinator.tasks
+        _ = coordinator.tasksRevision
+        _ = coordinator.areas
+        _ = coordinator.activities
         return coordinator.dayReport(for: date)
     }
 
@@ -32,7 +37,7 @@ struct DayReportWindowView: View {
     }
 
     var body: some View {
-        let tasksByID = coordinator.tasksByID
+        let activitiesByID = coordinator.activitiesByID
         return VStack(alignment: .leading, spacing: 0) {
             headerView
             Divider()
@@ -41,17 +46,33 @@ struct DayReportWindowView: View {
                 emptyState
             } else {
                 List {
-                    ForEach(summary.entries) { entry in
-                        switch entry {
-                        case .session(let session):
-                            SessionRowView(
-                                session: session,
-                                taskColor: session.resolvedColor(tasksByID: tasksByID),
-                                pauseColor: coordinator.preferences.pauseColor
-                            )
+                    if !summary.entries.isEmpty {
+                        Section(summary.isFutureSchedule ? "Scheduled Blocks" : "Time Log") {
+                            ForEach(summary.entries) { entry in
+                                switch entry {
+                                case .session(let session):
+                                    SessionRowView(
+                                        session: session,
+                                        activityColor: session.resolvedColor(activitiesByID: activitiesByID),
+                                        areaName: summary.sessionAreaNames[session.id],
+                                        pauseColor: coordinator.preferences.pauseColor
+                                    )
 
-                        case .manualBlock(let block):
-                            ManualBlockReportRowView(block: block)
+                                case .manualBlock(let block):
+                                    ManualBlockReportRowView(
+                                        block: block,
+                                        badgeLabel: summary.isFutureSchedule ? "Scheduled" : "Manual"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if !summary.completedTasks.isEmpty {
+                        Section("Completed Tasks (\(summary.completedTaskCount))") {
+                            ForEach(summary.completedTasks) { task in
+                                CompletedTaskReportRowView(task: task)
+                            }
                         }
                     }
                 }
@@ -61,7 +82,7 @@ struct DayReportWindowView: View {
             Divider()
 
             HStack {
-                Text("Reports are read-only · Edit or delete blocks in the Planner View.")
+                Text("Reports are read-only · Edit blocks in the Planner or tasks in the Tasks pane.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -69,7 +90,7 @@ struct DayReportWindowView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 480)
+        .frame(minWidth: 480, idealWidth: 540, minHeight: 380, idealHeight: 500)
         .navigationTitle(titleText)
         .sheet(isPresented: $isExportSheetPresented) {
             MarkdownExportSheet(
@@ -98,30 +119,58 @@ struct DayReportWindowView: View {
                 .help("View and copy this report as a Markdown table")
             }
 
-            HStack(spacing: 10) {
-                SummaryMetricCard(
-                    title: "Tracked Work",
-                    value: summary.formattedTotalTracked,
-                    subtitle: trackedSubtitle,
-                    icon: "clock.fill",
-                    tint: coordinator.preferences.defaultTaskColor
-                )
+            if summary.isFutureSchedule {
+                HStack(spacing: 10) {
+                    SummaryMetricCard(
+                        title: "Scheduled Work",
+                        value: summary.formattedTotalManual,
+                        subtitle: manualSubtitle,
+                        icon: "calendar.badge.clock",
+                        tint: coordinator.preferences.defaultAreaColor
+                    )
 
-                SummaryMetricCard(
-                    title: "Sessions",
-                    value: "\(summary.trackedSessionCount)",
-                    subtitle: nil,
-                    icon: "checkmark.circle.fill",
-                    tint: coordinator.preferences.defaultTaskColor
-                )
+                    SummaryMetricCard(
+                        title: "Scheduled Blocks",
+                        value: "\(summary.manualBlockCount)",
+                        subtitle: nil,
+                        icon: "square.dashed",
+                        tint: .secondary
+                    )
+                }
+            } else {
+                HStack(spacing: 10) {
+                    SummaryMetricCard(
+                        title: "Tracked Work",
+                        value: summary.formattedTotalTracked,
+                        subtitle: trackedSubtitle,
+                        icon: "clock.fill",
+                        tint: coordinator.preferences.defaultAreaColor
+                    )
 
-                SummaryMetricCard(
-                    title: "Other Work",
-                    value: summary.formattedTotalManual,
-                    subtitle: manualSubtitle,
-                    icon: "square.dashed",
-                    tint: .secondary
-                )
+                    SummaryMetricCard(
+                        title: "Sessions",
+                        value: "\(summary.trackedSessionCount)",
+                        subtitle: nil,
+                        icon: "checkmark.circle.fill",
+                        tint: coordinator.preferences.defaultAreaColor
+                    )
+
+                    SummaryMetricCard(
+                        title: "Other Work",
+                        value: summary.formattedTotalManual,
+                        subtitle: manualSubtitle,
+                        icon: "square.dashed",
+                        tint: .secondary
+                    )
+
+                    SummaryMetricCard(
+                        title: "Tasks Done",
+                        value: "\(summary.completedTaskCount)",
+                        subtitle: nil,
+                        icon: "checklist.checked",
+                        tint: coordinator.preferences.defaultAreaColor
+                    )
+                }
             }
         }
         .padding(16)
@@ -129,17 +178,21 @@ struct DayReportWindowView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: "clock.badge.checkmark")
+            Image(systemName: summary.isFutureSchedule ? "calendar" : "clock.badge.checkmark")
                 .font(.largeTitle)
                 .foregroundStyle(.tertiary)
-            Text("No Activity Recorded")
+            Text(summary.isFutureSchedule ? "No Scheduled Blocks" : "No Activity Recorded")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text("Tracked sessions and elapsed manual blocks for this day will appear here in chronological order.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 300)
+            Text(
+                summary.isFutureSchedule
+                    ? "Scheduled manual blocks planned for this day will appear here."
+                    : "Tracked sessions and elapsed manual blocks for this day will appear here in chronological order."
+            )
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 300)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)

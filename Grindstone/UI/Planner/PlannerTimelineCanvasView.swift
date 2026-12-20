@@ -1,6 +1,32 @@
 import SwiftUI
 
-/// Interactive 24-hour timeline canvas composing the grid, tracked Task blocks, manual blocks,
+enum PlannerSelection: Equatable, Hashable {
+    case manual(UUID)
+    case session(UUID)
+}
+
+/// Groups timeline mutation callbacks passed from `PlannerWindowView` into `PlannerTimelineCanvasView`.
+struct PlannerCanvasActions {
+    let createManualBlock: (_ start: Date, _ end: Date) -> ManualTimeBlockRecord
+    let requestCreateTrackedSession: (_ preferredStart: Date) -> Void
+    let updateManualBlockTitle: (_ id: UUID, _ title: String) -> Void
+    let updateManualBlockRange: (_ id: UUID, _ start: Date, _ end: Date) -> Void
+    let deleteManualBlock: (_ id: UUID) -> Void
+    let commitCopiedBlock: (_ title: String, _ start: Date, _ end: Date) -> Void
+    let updateTrackedSession: (_ id: UUID, _ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
+    let updateTrackedSessionRange: (_ id: UUID, _ start: Date, _ end: Date, _ shiftPauses: Bool) -> Void
+    let requestDeleteTrackedSession: (_ block: PlannerTrackedBlock) -> Void
+}
+
+private enum ActiveCanvasDrag {
+    case none
+    case creating(anchor: Date, preview: TimeRange?)
+    case manualEdit(id: UUID, range: TimeRange)
+    case trackedEdit(id: UUID, range: TimeRange, isMove: Bool)
+    case optionCopy(source: ManualTimeBlockRecord)
+}
+
+/// Interactive 24-hour timeline canvas composing the grid, tracked Activity blocks, manual blocks,
 /// drag-to-create selection box, floating copy-snap overlay, and canvas keyboard shortcuts.
 struct PlannerTimelineCanvasView: View {
     let dayStart: Date
@@ -8,50 +34,44 @@ struct PlannerTimelineCanvasView: View {
     let now: Date
     let trackedBlocks: [PlannerTrackedBlock]
     let manualBlocks: [ManualTimeBlockRecord]
-    let tasks: [TaskDescriptor]
+    let activities: [ActivityDescriptor]
     let pauseColor: Color
-    @Binding var selectedBlockID: UUID?
+    @Binding var selectedItem: PlannerSelection?
     @Binding var editingBlockID: UUID?
     @Binding var newlyCreatedBlockID: UUID?
     @Binding var floatingCopySource: ManualTimeBlockRecord?
     @Binding var clipboardBlock: ManualTimeBlockRecord?
+    let actions: PlannerCanvasActions
 
-    let onCreateManualBlock: (_ start: Date, _ end: Date) -> ManualTimeBlockRecord
-    let onUpdateManualBlockTitle: (_ id: UUID, _ title: String) -> Void
-    let onUpdateManualBlockRange: (_ id: UUID, _ start: Date, _ end: Date) -> Void
-    let onDeleteManualBlock: (_ id: UUID) -> Void
-    let onCommitCopiedBlock: (_ title: String, _ start: Date, _ end: Date) -> Void
-    let onUpdateTrackedSession: (_ id: UUID, _ task: TaskDescriptor?, _ notes: String) -> Void
-    let onUpdateTrackedSessionRange: (_ id: UUID, _ start: Date, _ end: Date) -> Void
-    let onDeleteTrackedSession: (_ id: UUID) -> Void
-
-    @State private var creationAnchorDate: Date?
-    @State private var creationPreviewRange: TimeRange?
-
-    @State private var activeManualEditID: UUID?
-    @State private var activeManualEditRange: TimeRange?
-
-    @State private var activeTrackedResizeID: UUID?
-    @State private var activeTrackedResizeRange: TimeRange?
-
+    @State private var activeDrag: ActiveCanvasDrag = .none
+    @State private var emptySpaceHoverY: CGFloat?
     @State private var floatingCursorY: CGFloat?
-    @State private var optionDragCopySource: ManualTimeBlockRecord?
 
     private var allOccupiedRanges: [TimeRange] {
-        trackedBlocks.map(\.timeRange) + manualBlocks.map { TimeRange(start: $0.startedAt, end: $0.endedAt) }
+        trackedBlocks.map(\.timeRange) + manualBlocks.map(\.timeRange)
+    }
+
+    private var optionDragCopySource: ManualTimeBlockRecord? {
+        if case .optionCopy(let source) = activeDrag { return source }
+        return nil
+    }
+
+    private var creationPreviewRange: TimeRange? {
+        if case .creating(_, let preview) = activeDrag { return preview }
+        return nil
     }
 
     private func occupiedRanges(excludingManualID excludedID: UUID) -> [TimeRange] {
         trackedBlocks.map(\.timeRange) + manualBlocks
             .filter { $0.id != excludedID }
-            .map { TimeRange(start: $0.startedAt, end: $0.endedAt) }
+            .map(\.timeRange)
     }
 
     private func occupiedRanges(excludingSessionID excludedID: UUID) -> [TimeRange] {
         trackedBlocks
             .filter { $0.sessionID != excludedID }
             .map(\.timeRange)
-            + manualBlocks.map { TimeRange(start: $0.startedAt, end: $0.endedAt) }
+            + manualBlocks.map(\.timeRange)
     }
 
     var body: some View {
@@ -76,7 +96,7 @@ struct PlannerTimelineCanvasView: View {
                         occupiedRanges: allOccupiedRanges,
                         cursorY: $floatingCursorY,
                         onCommit: { title, start, end in
-                            onCommitCopiedBlock(title, start, end)
+                            actions.commitCopiedBlock(title, start, end)
                             floatingCopySource = nil
                             floatingCursorY = nil
                         }
@@ -89,7 +109,19 @@ struct PlannerTimelineCanvasView: View {
             .padding(.trailing, 14)
         }
         .padding(.vertical, 14)
-        .background(hiddenShortcutButtons)
+        .background(
+            PlannerCanvasShortcuts(
+                manualBlocks: manualBlocks,
+                trackedBlocks: trackedBlocks,
+                selectedItem: $selectedItem,
+                editingBlockID: $editingBlockID,
+                floatingCopySource: $floatingCopySource,
+                clipboardBlock: $clipboardBlock,
+                floatingCursorY: $floatingCursorY,
+                onDeleteManualBlock: actions.deleteManualBlock,
+                onRequestDeleteTrackedSession: actions.requestDeleteTrackedSession
+            )
+        )
     }
 
     // MARK: - Drag-to-Create Empty Space Layer
@@ -97,38 +129,70 @@ struct PlannerTimelineCanvasView: View {
     private var creationBackgroundLayer: some View {
         Color.clear
             .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .named("planner-grid")) { phase in
+                if case .active(let location) = phase {
+                    emptySpaceHoverY = location.y
+                }
+            }
             .onTapGesture {
-                selectedBlockID = nil
+                selectedItem = nil
                 editingBlockID = nil
+            }
+            .contextMenu {
+                let targetDate = emptySpaceHoverY.map {
+                    PlannerTimelineMetrics.date(forY: $0, dayStart: dayStart)
+                } ?? ((now >= dayStart && now < dayEnd) ? now : dayStart.addingTimeInterval(9 * 3600))
+
+                Button("Add Timed Session Here…") {
+                    actions.requestCreateTrackedSession(targetDate)
+                }
+                .disabled(activities.isEmpty)
+
+                Button("Add Manual Block Here") {
+                    if let range = PlannerCollisionResolver.suggestedOpenRange(
+                        preferredStart: targetDate,
+                        preferredDuration: 30 * 60,
+                        occupied: allOccupiedRanges,
+                        dayStart: dayStart,
+                        dayEnd: dayEnd,
+                        minimumDuration: PlannerCollisionResolver.minimumBlockDuration
+                    ) {
+                        let created = actions.createManualBlock(range.start, range.end)
+                        selectedItem = .manual(created.id)
+                        newlyCreatedBlockID = created.id
+                        editingBlockID = created.id
+                    }
+                }
             }
             .gesture(
                 DragGesture(minimumDistance: 4, coordinateSpace: .named("planner-grid"))
                     .onChanged { value in
                         guard floatingCopySource == nil else { return }
                         editingBlockID = nil
-                        let anchor = creationAnchorDate
-                            ?? PlannerTimelineMetrics.date(forY: value.startLocation.y, dayStart: dayStart)
-                        if creationAnchorDate == nil {
-                            creationAnchorDate = anchor
+                        let anchor: Date
+                        if case .creating(let existingAnchor, _) = activeDrag {
+                            anchor = existingAnchor
+                        } else {
+                            anchor = PlannerTimelineMetrics.date(forY: value.startLocation.y, dayStart: dayStart)
                         }
                         let current = PlannerTimelineMetrics.date(forY: value.location.y, dayStart: dayStart)
-                        creationPreviewRange = PlannerCollisionResolver.clampedCreationRange(
+                        let preview = PlannerCollisionResolver.clampedCreationRange(
                             anchor: anchor,
                             current: current,
                             occupied: allOccupiedRanges,
                             dayStart: dayStart,
                             dayEnd: dayEnd
                         )
+                        activeDrag = .creating(anchor: anchor, preview: preview)
                     }
                     .onEnded { _ in
-                        if let range = creationPreviewRange {
-                            let created = onCreateManualBlock(range.start, range.end)
-                            selectedBlockID = created.id
+                        if case .creating(_, let range?) = activeDrag {
+                            let created = actions.createManualBlock(range.start, range.end)
+                            selectedItem = .manual(created.id)
                             newlyCreatedBlockID = created.id
                             editingBlockID = created.id
                         }
-                        creationAnchorDate = nil
-                        creationPreviewRange = nil
+                        activeDrag = .none
                     }
             )
     }
@@ -167,53 +231,47 @@ struct PlannerTimelineCanvasView: View {
 
     private var trackedBlocksLayer: some View {
         ForEach(trackedBlocks) { block in
-            let effectiveRange: TimeRange = (
-                block.sessionID != nil && activeTrackedResizeID == block.sessionID
-                    ? activeTrackedResizeRange
-                    : nil
-            ) ?? block.timeRange
+            let effectiveRange = activeTrackedRange(for: block) ?? block.timeRange
             let topY = PlannerTimelineMetrics.yPosition(for: effectiveRange.start, dayStart: dayStart)
             let height = max(8, PlannerTimelineMetrics.yPosition(for: effectiveRange.end, dayStart: dayStart) - topY)
+            let isSelected = block.sessionID.map { selectedItem == .session($0) } ?? false
+            let otherOccupied = block.sessionID.map { occupiedRanges(excludingSessionID: $0) } ?? allOccupiedRanges
 
             PomodoroBlockView(
                 block: block,
                 displayRange: effectiveRange,
-                tasks: tasks,
+                activities: activities,
                 pauseColor: pauseColor,
                 blockHeight: height,
-                onSaveEdits: { updatedTask, updatedNotes in
+                isSelected: isSelected,
+                dayStart: dayStart,
+                dayEnd: dayEnd,
+                occupiedRanges: otherOccupied,
+                onSelect: {
                     if let sessionID = block.sessionID {
-                        onUpdateTrackedSession(sessionID, updatedTask, updatedNotes)
+                        selectedItem = .session(sessionID)
+                        editingBlockID = nil
                     }
                 },
-                onDelete: {
+                onSaveEdits: { updatedActivity, updatedNotes, updatedStart, updatedEnd in
                     if let sessionID = block.sessionID {
-                        onDeleteTrackedSession(sessionID)
+                        actions.updateTrackedSession(sessionID, updatedActivity, updatedNotes, updatedStart, updatedEnd)
                     }
+                },
+                onRequestDelete: {
+                    actions.requestDeleteTrackedSession(block)
+                },
+                onMoveChanged: { deltaY in
+                    handleTrackedMoveChanged(block: block, deltaY: deltaY)
+                },
+                onMoveEnded: {
+                    commitTrackedDragIfMatching(block: block)
                 },
                 onResizeChanged: { edge, targetY in
-                    guard let sessionID = block.sessionID else { return }
-                    let targetDate = PlannerTimelineMetrics.date(forY: targetY, dayStart: dayStart)
-                    let resolved = PlannerCollisionResolver.clampedResizeRange(
-                        original: block.timeRange,
-                        edge: edge,
-                        target: targetDate,
-                        occupied: occupiedRanges(excludingSessionID: sessionID),
-                        dayStart: dayStart,
-                        dayEnd: dayEnd,
-                        minimumDuration: PlannerCollisionResolver.minimumTrackedResizeDuration
-                    )
-                    activeTrackedResizeID = sessionID
-                    activeTrackedResizeRange = resolved
+                    handleTrackedResizeChanged(block: block, edge: edge, targetY: targetY)
                 },
-                onResizeEnded: { _, _ in
-                    if let sessionID = block.sessionID,
-                       activeTrackedResizeID == sessionID,
-                       let resolved = activeTrackedResizeRange {
-                        onUpdateTrackedSessionRange(sessionID, resolved.start, resolved.end)
-                    }
-                    activeTrackedResizeID = nil
-                    activeTrackedResizeRange = nil
+                onResizeEnded: {
+                    commitTrackedDragIfMatching(block: block)
                 }
             )
             .padding(.horizontal, 4)
@@ -223,8 +281,7 @@ struct PlannerTimelineCanvasView: View {
 
     private var manualBlocksLayer: some View {
         ForEach(manualBlocks) { block in
-            let effectiveRange: TimeRange = (activeManualEditID == block.id ? activeManualEditRange : nil)
-                ?? TimeRange(start: block.startedAt, end: block.endedAt)
+            let effectiveRange = activeManualRange(for: block) ?? block.timeRange
             let topY = PlannerTimelineMetrics.yPosition(for: effectiveRange.start, dayStart: dayStart)
             let height = max(12, PlannerTimelineMetrics.yPosition(for: effectiveRange.end, dayStart: dayStart) - topY)
 
@@ -232,55 +289,54 @@ struct PlannerTimelineCanvasView: View {
                 block: block,
                 displayRange: effectiveRange,
                 blockHeight: height,
-                isSelected: selectedBlockID == block.id,
+                isSelected: selectedItem == .manual(block.id),
                 isEditing: editingBlockID == block.id,
                 isNewlyCreated: newlyCreatedBlockID == block.id,
                 onSelect: {
-                    selectedBlockID = block.id
+                    selectedItem = .manual(block.id)
                     if editingBlockID != block.id {
                         editingBlockID = nil
                     }
                 },
                 onBeginEdit: {
-                    selectedBlockID = block.id
+                    selectedItem = .manual(block.id)
                     newlyCreatedBlockID = nil
                     editingBlockID = block.id
                 },
                 onCommitEdit: { updatedTitle in
-                    onUpdateManualBlockTitle(block.id, updatedTitle)
+                    actions.updateManualBlockTitle(block.id, updatedTitle)
                     if editingBlockID == block.id { editingBlockID = nil }
                     if newlyCreatedBlockID == block.id { newlyCreatedBlockID = nil }
                 },
                 onCopy: { beginFloatingCopy(from: block) },
                 onDelete: {
-                    if selectedBlockID == block.id { selectedBlockID = nil }
+                    if selectedItem == .manual(block.id) { selectedItem = nil }
                     if editingBlockID == block.id { editingBlockID = nil }
-                    onDeleteManualBlock(block.id)
+                    actions.deleteManualBlock(block.id)
                 },
                 onMoveChanged: { deltaY, cursorY, isOptionPressed in
                     handleManualMoveChanged(block: block, deltaY: deltaY, cursorY: cursorY, isOptionPressed: isOptionPressed)
                 },
-                onMoveEnded: { _, cursorY in
+                onMoveEnded: { cursorY in
                     handleManualMoveEnded(block: block, cursorY: cursorY)
                 },
                 onResizeChanged: { edge, targetY in
                     let targetDate = PlannerTimelineMetrics.date(forY: targetY, dayStart: dayStart)
-                    activeManualEditID = block.id
-                    activeManualEditRange = PlannerCollisionResolver.clampedResizeRange(
-                        original: TimeRange(start: block.startedAt, end: block.endedAt),
+                    let resolved = PlannerCollisionResolver.clampedResizeRange(
+                        original: block.timeRange,
                         edge: edge,
                         target: targetDate,
                         occupied: occupiedRanges(excludingManualID: block.id),
                         dayStart: dayStart,
                         dayEnd: dayEnd
                     )
+                    activeDrag = .manualEdit(id: block.id, range: resolved)
                 },
-                onResizeEnded: { _, _ in
-                    if activeManualEditID == block.id, let resolved = activeManualEditRange {
-                        onUpdateManualBlockRange(block.id, resolved.start, resolved.end)
+                onResizeEnded: {
+                    if case .manualEdit(let id, let resolved) = activeDrag, id == block.id {
+                        actions.updateManualBlockRange(block.id, resolved.start, resolved.end)
                     }
-                    activeManualEditID = nil
-                    activeManualEditRange = nil
+                    activeDrag = .none
                 }
             )
             .padding(.horizontal, 4)
@@ -288,61 +344,64 @@ struct PlannerTimelineCanvasView: View {
         }
     }
 
-    // MARK: - Keyboard Shortcuts
+    // MARK: - Interaction Helpers
 
-    private var hiddenShortcutButtons: some View {
-        Group {
-            if editingBlockID == nil {
-                Button("") {
-                    if let selectedID = selectedBlockID,
-                       let block = manualBlocks.first(where: { $0.id == selectedID }) {
-                        clipboardBlock = block
-                    }
-                }
-                .keyboardShortcut("c", modifiers: .command)
-
-                Button("") {
-                    if let copied = clipboardBlock {
-                        floatingCopySource = copied
-                    } else if let selectedID = selectedBlockID,
-                              let block = manualBlocks.first(where: { $0.id == selectedID }) {
-                        beginFloatingCopy(from: block)
-                    }
-                }
-                .keyboardShortcut("v", modifiers: .command)
-
-                Button("") {
-                    if let selectedID = selectedBlockID {
-                        onDeleteManualBlock(selectedID)
-                        selectedBlockID = nil
-                    }
-                }
-                .keyboardShortcut(.delete, modifiers: [])
-            }
-
-            Button("") {
-                if floatingCopySource != nil {
-                    floatingCopySource = nil
-                    floatingCursorY = nil
-                } else if editingBlockID != nil {
-                    editingBlockID = nil
-                } else {
-                    selectedBlockID = nil
-                }
-            }
-            .keyboardShortcut(.escape, modifiers: [])
-        }
-        .opacity(0)
-        .frame(width: 0, height: 0)
-        .allowsHitTesting(false)
+    private func activeTrackedRange(for block: PlannerTrackedBlock) -> TimeRange? {
+        guard let sessionID = block.sessionID,
+              case .trackedEdit(let id, let range, _) = activeDrag,
+              id == sessionID else { return nil }
+        return range
     }
 
-    // MARK: - Interaction Helpers
+    private func activeManualRange(for block: ManualTimeBlockRecord) -> TimeRange? {
+        guard case .manualEdit(let id, let range) = activeDrag, id == block.id else { return nil }
+        return range
+    }
 
     private func beginFloatingCopy(from block: ManualTimeBlockRecord) {
         clipboardBlock = block
         floatingCopySource = block
         editingBlockID = nil
+    }
+
+    private func handleTrackedMoveChanged(block: PlannerTrackedBlock, deltaY: CGFloat) {
+        guard let sessionID = block.sessionID else { return }
+        let deltaSeconds = PlannerTimelineMetrics.seconds(forDeltaY: deltaY)
+        let proposedStart = block.start.addingTimeInterval(deltaSeconds)
+        if let resolved = PlannerCollisionResolver.clampedMoveRange(
+            duration: block.timeRange.duration,
+            proposedStart: proposedStart,
+            occupied: occupiedRanges(excludingSessionID: sessionID),
+            dayStart: dayStart,
+            dayEnd: dayEnd,
+            minimumDuration: PlannerCollisionResolver.minimumTrackedResizeDuration
+        ) {
+            activeDrag = .trackedEdit(id: sessionID, range: resolved, isMove: true)
+        }
+    }
+
+    private func handleTrackedResizeChanged(block: PlannerTrackedBlock, edge: ManualBlockResizeEdge, targetY: CGFloat) {
+        guard let sessionID = block.sessionID else { return }
+        let targetDate = PlannerTimelineMetrics.date(forY: targetY, dayStart: dayStart)
+        let resolved = PlannerCollisionResolver.clampedResizeRange(
+            original: block.timeRange,
+            edge: edge,
+            target: targetDate,
+            occupied: occupiedRanges(excludingSessionID: sessionID),
+            dayStart: dayStart,
+            dayEnd: dayEnd,
+            minimumDuration: PlannerCollisionResolver.minimumTrackedResizeDuration
+        )
+        activeDrag = .trackedEdit(id: sessionID, range: resolved, isMove: false)
+    }
+
+    private func commitTrackedDragIfMatching(block: PlannerTrackedBlock) {
+        if let sessionID = block.sessionID,
+           case .trackedEdit(let id, let resolved, let isMove) = activeDrag,
+           id == sessionID {
+            actions.updateTrackedSessionRange(sessionID, resolved.start, resolved.end, isMove)
+        }
+        activeDrag = .none
     }
 
     private func handleManualMoveChanged(
@@ -352,8 +411,10 @@ struct PlannerTimelineCanvasView: View {
         isOptionPressed: Bool
     ) {
         if isOptionPressed {
-            if optionDragCopySource == nil {
-                optionDragCopySource = block
+            if case .optionCopy = activeDrag {
+                // Keep existing copy source
+            } else {
+                activeDrag = .optionCopy(source: block)
                 clipboardBlock = block
             }
             floatingCursorY = cursorY
@@ -369,13 +430,13 @@ struct PlannerTimelineCanvasView: View {
             dayStart: dayStart,
             dayEnd: dayEnd
         ) {
-            activeManualEditID = block.id
-            activeManualEditRange = resolved
+            activeDrag = .manualEdit(id: block.id, range: resolved)
         }
     }
 
     private func handleManualMoveEnded(block: ManualTimeBlockRecord, cursorY: CGFloat) {
-        if let source = optionDragCopySource {
+        switch activeDrag {
+        case .optionCopy(let source):
             let cursorDate = PlannerTimelineMetrics.date(forY: cursorY, dayStart: dayStart)
             if let snapped = PlannerCollisionResolver.floatingSnapRange(
                 duration: source.durationInterval,
@@ -384,14 +445,85 @@ struct PlannerTimelineCanvasView: View {
                 dayStart: dayStart,
                 dayEnd: dayEnd
             ) {
-                onCommitCopiedBlock(source.title, snapped.start, snapped.end)
+                actions.commitCopiedBlock(source.title, snapped.start, snapped.end)
             }
-            optionDragCopySource = nil
             floatingCursorY = nil
-        } else if activeManualEditID == block.id, let resolved = activeManualEditRange {
-            onUpdateManualBlockRange(block.id, resolved.start, resolved.end)
-            activeManualEditID = nil
-            activeManualEditRange = nil
+
+        case .manualEdit(let id, let resolved) where id == block.id:
+            actions.updateManualBlockRange(block.id, resolved.start, resolved.end)
+
+        default:
+            break
         }
+        activeDrag = .none
+    }
+}
+
+/// Hidden canvas keyboard shortcut responder (`⌘C`, `⌘V`, `Delete`, `Esc`).
+private struct PlannerCanvasShortcuts: View {
+    let manualBlocks: [ManualTimeBlockRecord]
+    let trackedBlocks: [PlannerTrackedBlock]
+    @Binding var selectedItem: PlannerSelection?
+    @Binding var editingBlockID: UUID?
+    @Binding var floatingCopySource: ManualTimeBlockRecord?
+    @Binding var clipboardBlock: ManualTimeBlockRecord?
+    @Binding var floatingCursorY: CGFloat?
+    let onDeleteManualBlock: (_ id: UUID) -> Void
+    let onRequestDeleteTrackedSession: (_ block: PlannerTrackedBlock) -> Void
+
+    var body: some View {
+        Group {
+            if editingBlockID == nil {
+                Button("") {
+                    if case .manual(let selectedID) = selectedItem,
+                       let block = manualBlocks.first(where: { $0.id == selectedID }) {
+                        clipboardBlock = block
+                    }
+                }
+                .keyboardShortcut("c", modifiers: .command)
+
+                Button("") {
+                    if let copied = clipboardBlock {
+                        floatingCopySource = copied
+                    } else if case .manual(let selectedID) = selectedItem,
+                              let block = manualBlocks.first(where: { $0.id == selectedID }) {
+                        clipboardBlock = block
+                        floatingCopySource = block
+                        editingBlockID = nil
+                    }
+                }
+                .keyboardShortcut("v", modifiers: .command)
+
+                Button("") {
+                    switch selectedItem {
+                    case .manual(let selectedID):
+                        onDeleteManualBlock(selectedID)
+                        selectedItem = nil
+                    case .session(let sessionID):
+                        if let block = trackedBlocks.first(where: { $0.sessionID == sessionID && !$0.isLive }) {
+                            onRequestDeleteTrackedSession(block)
+                        }
+                    case nil:
+                        break
+                    }
+                }
+                .keyboardShortcut(.delete, modifiers: [])
+            }
+
+            Button("") {
+                if floatingCopySource != nil {
+                    floatingCopySource = nil
+                    floatingCursorY = nil
+                } else if editingBlockID != nil {
+                    editingBlockID = nil
+                } else {
+                    selectedItem = nil
+                }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
     }
 }

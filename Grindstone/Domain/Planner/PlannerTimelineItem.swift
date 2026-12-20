@@ -51,13 +51,13 @@ struct PlannerBlockSegment: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Immutable display model for a tracked Task block on the Planner timeline
+/// Immutable display model for a tracked Activity block on the Planner timeline
 /// (either a completed persisted session or a live growing block up to `now`).
 struct PlannerTrackedBlock: Identifiable, Equatable, Sendable {
     let id: String
     let sessionID: UUID?
-    let taskID: UUID?
-    let taskName: String
+    let activityID: UUID?
+    let activityName: String
     let colorRGBA: RGBAColor
     let isLive: Bool
     let isPaused: Bool

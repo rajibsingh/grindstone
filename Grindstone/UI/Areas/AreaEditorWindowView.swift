@@ -1,14 +1,16 @@
 import SwiftUI
 
-struct TaskEditorWindowView: View {
+/// Dedicated secondary window for creating or editing an Area's name and highlight color.
+struct AreaEditorWindowView: View {
     let coordinator: AppCoordinator
-    let request: TaskEditorRequest
+    let request: AreaEditorRequest
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isTitleFocused: Bool
 
     @State private var name: String = ""
     @State private var selectedColorRGBA: RGBAColor = .defaultFocusBlue
+    @State private var isDefaultArea: Bool = false
     @State private var hasLoaded = false
 
     private var isEditing: Bool {
@@ -21,12 +23,18 @@ struct TaskEditorWindowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            editableTitleHeader
+        VStack(alignment: .leading, spacing: 14) {
+            EditableColorTitleHeader(
+                color: selectedColorRGBA.color,
+                placeholder: isEditing ? "Area Name" : "New Area",
+                accessibilityLabel: "Area Name",
+                text: $name,
+                isFocused: $isTitleFocused
+            )
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Task Color")
+                    Text("Area Highlight Color")
                         .font(.body)
                     Spacer()
                     ColorPicker(
@@ -41,7 +49,7 @@ struct TaskEditorWindowView: View {
                 }
 
                 HStack(spacing: 8) {
-                    ForEach(RGBAColor.taskPalette, id: \.self) { swatch in
+                    ForEach(RGBAColor.activityPalette, id: \.self) { swatch in
                         Button {
                             selectedColorRGBA = swatch
                         } label: {
@@ -58,9 +66,10 @@ struct TaskEditorWindowView: View {
                     }
                 }
 
-                Text("Gray and amber tones are reserved for paused intervals.")
+                Text("Shared across all activities and tasks in this area. Gray and amber tones are reserved for paused intervals.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
             .background(
@@ -71,6 +80,17 @@ struct TaskEditorWindowView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(.separator.opacity(0.45), lineWidth: 0.75)
             )
+
+            if isDefaultArea {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("Default fallback area — can be renamed or recolored, but cannot be deleted.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Spacer(minLength: 0)
 
@@ -91,34 +111,9 @@ struct TaskEditorWindowView: View {
             }
         }
         .padding(18)
-        .frame(minWidth: 330, idealWidth: 360, minHeight: 220, idealHeight: 235)
-        .navigationTitle(isEditing ? "Edit Task" : "New Task")
+        .frame(minWidth: 340, idealWidth: 360, minHeight: isDefaultArea ? 255 : 235, idealHeight: isDefaultArea ? 265 : 245)
+        .navigationTitle(isEditing ? "Edit Area" : "New Area")
         .onAppear(perform: loadInitialValues)
-    }
-
-    private var editableTitleHeader: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(selectedColorRGBA.color)
-                .frame(width: 14, height: 14)
-
-            VStack(alignment: .leading, spacing: 4) {
-                TextField(
-                    isEditing ? "Task Name" : "New Task",
-                    text: $name,
-                    prompt: Text(isEditing ? "Task Name" : "New Task")
-                )
-                .textFieldStyle(.plain)
-                .font(.title2.weight(.semibold))
-                .focused($isTitleFocused)
-                .accessibilityLabel("Task Name")
-
-                Rectangle()
-                    .fill(isTitleFocused ? selectedColorRGBA.color : Color.secondary.opacity(0.3))
-                    .frame(height: isTitleFocused ? 1.5 : 1)
-                    .animation(.easeInOut(duration: 0.15), value: isTitleFocused)
-            }
-        }
     }
 
     private func loadInitialValues() {
@@ -126,11 +121,13 @@ struct TaskEditorWindowView: View {
         hasLoaded = true
         switch request {
         case .create:
-            selectedColorRGBA = coordinator.nextDefaultTaskColor()
+            selectedColorRGBA = coordinator.nextDefaultAreaColor()
+            isDefaultArea = false
         case .edit(let id):
-            if let existing = coordinator.taskDescriptor(byID: id) {
+            if let existing = coordinator.areaDescriptor(byID: id) {
                 name = existing.name
                 selectedColorRGBA = existing.colorRGBA
+                isDefaultArea = existing.isDefault
             }
         }
         isTitleFocused = true
@@ -140,9 +137,9 @@ struct TaskEditorWindowView: View {
         guard canSave else { return }
         switch request {
         case .create:
-            coordinator.createTask(name: name, colorRGBA: selectedColorRGBA)
+            coordinator.createArea(name: name, colorRGBA: selectedColorRGBA)
         case .edit(let id):
-            coordinator.updateTask(id: id, name: name, colorRGBA: selectedColorRGBA)
+            coordinator.updateArea(id: id, name: name, colorRGBA: selectedColorRGBA)
         }
         dismiss()
     }

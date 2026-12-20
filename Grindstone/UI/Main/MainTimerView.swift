@@ -10,19 +10,48 @@ struct MainTimerView: View {
     private var engine: PomodoroTimerEngine { coordinator.timerEngine }
     private var preferences: PreferencesStore { coordinator.preferences }
     private var activeColor: Color {
-        engine.selectedTask?.color ?? preferences.defaultTaskColor
+        engine.selectedActivity?.color ?? preferences.defaultAreaColor
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            timerAndPlannerColumn
+                .frame(minWidth: 360, idealWidth: 430, maxWidth: .infinity, maxHeight: .infinity)
+
+            if preferences.isTasksPaneVisible {
+                Divider()
+                TasksPaneView(coordinator: coordinator)
+                    .frame(minWidth: 300, idealWidth: 340, maxHeight: .infinity)
+            }
+        }
+        .frame(
+            minWidth: preferences.isTasksPaneVisible ? 670 : 360,
+            idealWidth: preferences.isTasksPaneVisible ? 780 : 440,
+            minHeight: 560,
+            idealHeight: 780
+        )
+        .background(
+            MainWindowAccessor(
+                controller: coordinator.windowController,
+                alwaysOnTop: preferences.alwaysOnTop
+            )
+        )
+    }
+
+    private var timerAndPlannerColumn: some View {
         VStack(spacing: 0) {
             // Top section: Timer controls & active session
             VStack(spacing: 10) {
                 topBar
 
-                if engine.selectedTask == nil {
-                    emptyTaskPrompt
+                if engine.selectedActivity == nil {
+                    emptyActivityPrompt
                 } else {
-                    elapsedTimerCard
+                    ElapsedTimerCardView(
+                        engine: engine,
+                        activeColor: activeColor,
+                        pauseColor: preferences.pauseColor
+                    )
                     if let prompt = coordinator.pendingCollisionPrompt {
                         ScheduledBlockCollisionBanner(
                             prompt: prompt,
@@ -39,7 +68,7 @@ struct MainTimerView: View {
                     isRunning: engine.isRunning,
                     hasActiveSession: engine.hasActiveSession,
                     primaryButtonTitle: engine.primaryControlTitle,
-                    isEnabled: engine.selectedTask != nil,
+                    isEnabled: engine.selectedActivity != nil,
                     activeColor: activeColor,
                     onDiscard: { coordinator.discardTimer() },
                     onTogglePlayPause: { engine.togglePlayPause() },
@@ -60,38 +89,43 @@ struct MainTimerView: View {
 
             Divider()
 
-            // Bottom bar: Today's Report & Past Reports
+            // Bottom bar: View Report for the currently displayed Planner day
             ReportsFooterView(
-                onOpenTodayReport: {
-                    let today = Calendar.current.startOfDay(for: Date())
-                    openWindow(id: SceneID.dayReport, value: today)
-                },
-                onOpenPastReports: {
-                    openWindow(id: SceneID.pastReports)
+                onViewReport: {
+                    coordinator.selectedReportDate = coordinator.plannerDisplayedDay
+                    openWindow(id: SceneID.dayReport)
                 }
             )
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
-        .frame(minWidth: 360, idealWidth: 440, minHeight: 560, idealHeight: 780)
-        .background(
-            MainWindowAccessor(
-                controller: coordinator.windowController,
-                alwaysOnTop: preferences.alwaysOnTop
-            )
-        )
     }
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            TaskDropdownView(
-                tasks: coordinator.tasks,
-                selectedTask: engine.selectedTask,
-                onSelect: { coordinator.selectTask($0) },
-                onCreateNew: { openWindow(id: SceneID.taskEditor, value: TaskEditorRequest.create) },
-                onEdit: { openWindow(id: SceneID.taskEditor, value: TaskEditorRequest.edit($0.id)) },
-                onDelete: { coordinator.deleteTask(id: $0.id) }
+            ActivityDropdownView(
+                groupedActivities: coordinator.groupedActivitiesByArea,
+                selectedActivity: engine.selectedActivity,
+                onSelect: { coordinator.selectActivity($0) },
+                onCreateNew: { openWindow(id: SceneID.activityEditor, value: ActivityEditorRequest.create) },
+                onEdit: { openWindow(id: SceneID.activityEditor, value: ActivityEditorRequest.edit($0.id)) },
+                onDelete: { coordinator.deleteActivity(id: $0.id) }
             )
+
+            Button {
+                coordinator.toggleTasksPane()
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(preferences.isTasksPaneVisible ? activeColor : .secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(preferences.isTasksPaneVisible ? activeColor.opacity(0.14) : Color.primary.opacity(0.05))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(preferences.isTasksPaneVisible ? "Hide Tasks Pane (⌘\\)" : "Show Tasks Pane (⌘\\)")
 
             Button {
                 coordinator.togglePin()
@@ -110,19 +144,89 @@ struct MainTimerView: View {
         }
     }
 
-    private var elapsedTimerCard: some View {
-        let isPausedMidSession = !engine.isRunning && engine.hasActiveSession
-        let statusTint: Color = isPausedMidSession ? preferences.pauseColor : activeColor
+    private var sessionNoteField: some View {
+        @Bindable var bindableEngine = engine
+        return HStack(spacing: 6) {
+            Image(systemName: "note.text")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
-        return HStack(alignment: .center, spacing: 12) {
+            TextField("Add session note…", text: $bindableEngine.sessionNotes)
+                .textFieldStyle(.plain)
+                .font(.caption)
+                .onSubmit {
+                    engine.persistSnapshot()
+                }
+
+            if !engine.sessionNotes.isEmpty {
+                Button {
+                    engine.sessionNotes = ""
+                    engine.persistSnapshot()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear note")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.quaternary.opacity(0.45))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(.separator.opacity(0.4), lineWidth: 0.75)
+        )
+    }
+
+    private var emptyActivityPrompt: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "timer")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+            Text("Create an activity to start tracking")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("New Activity…") {
+                openWindow(id: SceneID.activityEditor, value: ActivityEditorRequest.create)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.quaternary.opacity(0.45))
+        )
+    }
+}
+
+/// Isolated 1 Hz timer readout card so per-second `elapsedSeconds` updates never trigger
+/// re-evaluation of `MainTimerView`, `MainWindowAccessor`, or `PlannerWindowView`.
+private struct ElapsedTimerCardView: View {
+    let engine: PomodoroTimerEngine
+    let activeColor: Color
+    let pauseColor: Color
+
+    var body: some View {
+        let isPausedMidSession = !engine.isRunning && engine.hasActiveSession
+        let statusTint: Color = isPausedMidSession ? pauseColor : activeColor
+
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(statusTint)
                         .frame(width: 8, height: 8)
 
-                    if let taskName = engine.selectedTask?.name {
-                        Text(taskName)
+                    if let activityName = engine.selectedActivity?.name {
+                        Text(activityName)
                             .font(.subheadline)
                             .fontWeight(.semibold)
                             .foregroundStyle(.primary)
@@ -169,71 +273,9 @@ struct MainTimerView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
-                    isPausedMidSession ? preferences.pauseColor.opacity(0.5) : activeColor.opacity(0.28),
+                    isPausedMidSession ? pauseColor.opacity(0.5) : activeColor.opacity(0.28),
                     lineWidth: 1
                 )
-        )
-    }
-
-    private var sessionNoteField: some View {
-        @Bindable var bindableEngine = engine
-        return HStack(spacing: 6) {
-            Image(systemName: "note.text")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            TextField("Add session note…", text: $bindableEngine.sessionNotes)
-                .textFieldStyle(.plain)
-                .font(.caption)
-                .onSubmit {
-                    engine.persistSnapshot()
-                }
-
-            if !engine.sessionNotes.isEmpty {
-                Button {
-                    engine.sessionNotes = ""
-                    engine.persistSnapshot()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .help("Clear note")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(.quaternary.opacity(0.45))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(.separator.opacity(0.4), lineWidth: 0.75)
-        )
-    }
-
-    private var emptyTaskPrompt: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "timer")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            Text("Create a task to start tracking")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button("New Task…") {
-                openWindow(id: SceneID.taskEditor, value: TaskEditorRequest.create)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.quaternary.opacity(0.45))
         )
     }
 }

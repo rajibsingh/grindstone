@@ -17,9 +17,9 @@ struct ManualBlockView: View {
     let onCopy: () -> Void
     let onDelete: () -> Void
     let onMoveChanged: (_ dragDeltaY: CGFloat, _ cursorY: CGFloat, _ isOptionPressed: Bool) -> Void
-    let onMoveEnded: (_ dragDeltaY: CGFloat, _ cursorY: CGFloat) -> Void
+    let onMoveEnded: (_ cursorY: CGFloat) -> Void
     let onResizeChanged: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
-    let onResizeEnded: (_ edge: ManualBlockResizeEdge, _ targetY: CGFloat) -> Void
+    let onResizeEnded: () -> Void
 
     @State private var draftTitle = ""
     @State private var isHovered = false
@@ -116,63 +116,75 @@ struct ManualBlockView: View {
     @ViewBuilder
     private var contentBody: some View {
         if isEditing {
-            HStack(spacing: 6) {
-                TextField("What are you working on?", text: $draftTitle)
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                    .focused($isTextFieldFocused)
-                    .onSubmit {
-                        onCommitEdit(draftTitle)
-                    }
+            editingRow
+        } else if blockHeight < 24 {
+            compactRow
+        } else {
+            standardRow
+        }
+    }
 
-                Button("Done") {
+    private var editingRow: some View {
+        HStack(spacing: 6) {
+            TextField("What are you working on?", text: $draftTitle)
+                .textFieldStyle(.plain)
+                .font(.caption)
+                .focused($isTextFieldFocused)
+                .onSubmit {
                     onCommitEdit(draftTitle)
                 }
-                .buttonStyle(.borderless)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+
+            Button("Done") {
+                onCommitEdit(draftTitle)
             }
-        } else if blockHeight < 24 {
+            .buttonStyle(.borderless)
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var compactRow: some View {
+        HStack(spacing: 6) {
+            Text(block.title)
+                .font(.caption2)
+                .fontWeight(.medium)
+                .foregroundStyle(.primary.opacity(0.85))
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            if isHovered || isSelected {
+                hoverActionButtons
+            } else {
+                Text(compactRangeText)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private var standardRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(block.title)
-                    .font(.caption2)
+                    .font(.caption)
                     .fontWeight(.medium)
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .lineLimit(1)
+                    .foregroundStyle(.primary.opacity(0.88))
+                    .lineLimit(2)
 
                 Spacer(minLength: 4)
 
                 if isHovered || isSelected {
                     hoverActionButtons
-                } else {
-                    Text(compactRangeText)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
                 }
             }
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(block.title)
-                        .font(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.primary.opacity(0.88))
-                        .lineLimit(2)
 
-                    Spacer(minLength: 4)
-
-                    if isHovered || isSelected {
-                        hoverActionButtons
-                    }
-                }
-
-                Text(compactRangeText)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
+            Text(compactRangeText)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
         }
     }
 
@@ -225,11 +237,10 @@ struct ManualBlockView: View {
             .onEnded { value in
                 guard !isEditing else { return }
                 let wasActive = activeDragStartedWithOption != nil
-                let deltaY = value.location.y - (activeDragStartY ?? value.startLocation.y)
                 activeDragStartedWithOption = nil
                 activeDragStartY = nil
                 guard wasActive else { return }
-                onMoveEnded(deltaY, value.location.y)
+                onMoveEnded(value.location.y)
             }
     }
 

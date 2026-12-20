@@ -13,7 +13,8 @@ struct PlannerFloatingCopyOverlay: View {
     let onCommit: (_ title: String, _ start: Date, _ end: Date) -> Void
 
     var body: some View {
-        let effectiveCursorY = cursorY ?? PlannerTimelineMetrics.yPosition(for: now, dayStart: dayStart)
+        let fallbackDate = (now >= dayStart && now <= dayEnd) ? now : sourceBlock.startedAt
+        let effectiveCursorY = cursorY ?? PlannerTimelineMetrics.yPosition(for: fallbackDate, dayStart: dayStart)
         let cursorTime = PlannerTimelineMetrics.date(forY: effectiveCursorY, dayStart: dayStart)
         let snapped = PlannerCollisionResolver.floatingSnapRange(
             duration: sourceBlock.durationInterval,

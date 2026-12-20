@@ -13,6 +13,7 @@ struct TaskEditPopover: View {
     @State private var isRecurring: Bool = false
     @State private var recurrenceFrequency: TaskRecurrencePickerView.RecurrenceFrequency = .daily
     @State private var selectedWeekdays: Set<Weekday> = [Weekday.from(date: Date())]
+    @State private var durationMinutes: Int = TaskItemRecord.defaultDurationMinutes
     @State private var hasLoaded = false
     @State private var showDeleteConfirmation = false
 
@@ -77,6 +78,8 @@ struct TaskEditPopover: View {
                         selectedAreaID: $selectedAreaID
                     )
                 }
+
+                TaskDurationStepperView(durationMinutes: $durationMinutes)
 
                 HStack {
                     Toggle("Recurring", isOn: $isRecurring)
@@ -166,6 +169,7 @@ struct TaskEditPopover: View {
         selectedAreaID = resolvedTask.area.id
         dueDate = Calendar.current.startOfDay(for: task.dueDate ?? resolvedTask.scheduledDate)
         isRecurring = task.isRecurring
+        durationMinutes = task.durationMinutes
 
         switch task.recurrence {
         case .weekly(let weekdays):
@@ -193,7 +197,8 @@ struct TaskEditPopover: View {
             areaID: selectedArea.id,
             dueDate: isRecurring ? nil : dueDate,
             isRecurring: isRecurring,
-            recurrence: recurrence
+            recurrence: recurrence,
+            durationMinutes: durationMinutes
         )
         onDismiss()
     }

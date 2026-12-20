@@ -44,6 +44,22 @@ struct ResolvedCompletedTask: Identifiable, Equatable, Hashable, Sendable {
     var id: UUID { completion.id }
 }
 
+/// Immutable projection of a task owned by a Manual Time Block (either planned/open or completed).
+struct ManualBlockOwnedTask: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let taskID: UUID
+    let completionID: UUID?
+    let name: String
+    let details: String
+    let areaName: String
+    let areaColorRGBA: RGBAColor
+    let wasRecurring: Bool
+
+    var isCompleted: Bool {
+        completionID != nil
+    }
+}
+
 /// Combined active + completed task resolution for a single viewed day.
 struct ResolvedDayTasks: Equatable, Sendable {
     let viewedDay: Date

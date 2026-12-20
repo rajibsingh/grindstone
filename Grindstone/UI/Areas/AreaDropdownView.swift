@@ -6,15 +6,16 @@ struct CoordinatorAreaPicker: View {
     let coordinator: AppCoordinator
     @Binding var selectedAreaID: UUID?
     var compact: Bool = false
+    var allowNone: Bool = false
 
     @Environment(\.openWindow) private var openWindow
     @State private var awaitingNewArea = false
 
-    private var selectedArea: AreaDescriptor {
+    private var selectedArea: AreaDescriptor? {
         if let selectedAreaID, let area = coordinator.areaDescriptor(byID: selectedAreaID) {
             return area
         }
-        return coordinator.defaultArea
+        return allowNone ? nil : coordinator.defaultArea
     }
 
     var body: some View {
@@ -22,8 +23,9 @@ struct CoordinatorAreaPicker: View {
             areas: coordinator.areas,
             selectedArea: selectedArea,
             compact: compact,
+            allowNone: allowNone,
             onSelect: { area in
-                selectedAreaID = area.id
+                selectedAreaID = area?.id
             },
             onCreateNew: {
                 awaitingNewArea = true
@@ -35,7 +37,7 @@ struct CoordinatorAreaPicker: View {
             onDelete: { area in
                 coordinator.deleteArea(id: area.id)
                 if selectedAreaID == area.id {
-                    selectedAreaID = coordinator.defaultArea.id
+                    selectedAreaID = allowNone ? nil : coordinator.defaultArea.id
                 }
             }
         )
@@ -54,7 +56,8 @@ struct AreaDropdownView: View {
     let areas: [AreaDescriptor]
     let selectedArea: AreaDescriptor?
     var compact: Bool = false
-    let onSelect: (AreaDescriptor) -> Void
+    var allowNone: Bool = false
+    let onSelect: (AreaDescriptor?) -> Void
     let onCreateNew: () -> Void
     let onEdit: (AreaDescriptor) -> Void
     let onDelete: (AreaDescriptor) -> Void
@@ -71,13 +74,14 @@ struct AreaDropdownView: View {
                         .fill(selectedArea.color)
                         .frame(width: compact ? 8 : 9, height: compact ? 8 : 9)
                 } else {
-                    Image(systemName: "tag")
+                    Image(systemName: allowNone ? "square.dashed" : "tag")
                         .foregroundStyle(.secondary)
                         .font(.caption)
                 }
 
-                Text(selectedArea?.name ?? "Select Area…")
+                Text(selectedArea?.name ?? (allowNone ? "None (Neutral)" : "Select Area…"))
                     .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                    .foregroundStyle(selectedArea == nil && allowNone ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -129,6 +133,39 @@ struct AreaDropdownView: View {
 
             ScrollView {
                 LazyVStack(spacing: 2) {
+                    if allowNone {
+                        Button {
+                            isPopoverPresented = false
+                            onSelect(nil)
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .opacity(selectedArea == nil ? 1 : 0)
+                                    .frame(width: 12)
+
+                                Image(systemName: "square.dashed")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 9, height: 9)
+
+                                Text("None (Neutral)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider()
+                            .padding(.vertical, 2)
+                    }
+
                     ForEach(areas) { area in
                         AreaDropdownRow(
                             area: area,

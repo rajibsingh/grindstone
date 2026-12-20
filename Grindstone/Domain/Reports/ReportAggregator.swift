@@ -59,15 +59,27 @@ struct DailyReportSummary: Equatable, Sendable {
     let sessions: [FocusSessionRecord]
     let manualBlocks: [ManualTimeBlockRecord]
     let entries: [DailyReportEntry]
+    /// Standalone completed tasks (not owned by a Manual Block).
     let completedTasks: [CompletedTaskReportEntry]
+    /// Completed tasks owned by each elapsed Manual Block on this day.
+    let manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]]
     let sessionAreaNames: [UUID: String]
+    let manualBlockAreaNames: [UUID: String]
     let totalTrackedSeconds: Int
     let trackedSessionCount: Int
     let totalManualSeconds: Int
     let manualBlockCount: Int
     let totalPausedSeconds: Int
 
+    /// Standalone completed task count.
     var completedTaskCount: Int { completedTasks.count }
+
+    /// Total completed tasks across both Manual Blocks and standalone completions.
+    var totalCompletedTaskCount: Int {
+        let ownedCount = manualBlockCompletedTasks.values.reduce(0) { $0 + $1.count }
+        return completedTasks.count + ownedCount
+    }
+
     var isEmpty: Bool { entries.isEmpty && completedTasks.isEmpty }
 
     var formattedTotalTracked: String {
@@ -106,7 +118,9 @@ enum ReportAggregator {
         sessions: [FocusSessionRecord],
         manualBlocks: [ManualTimeBlockRecord] = [],
         completedTasks: [CompletedTaskReportEntry] = [],
+        manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
         activitiesByID: [UUID: ActivityDescriptor] = [:],
+        areasByID: [UUID: AreaDescriptor] = [:],
         asOf: Date? = nil,
         calendar: Calendar = .current
     ) -> DailyReportSummary {
@@ -121,6 +135,12 @@ enum ReportAggregator {
             let scheduledBlocks = manualBlocks.sorted { $0.startedAt < $1.startedAt }
             let entries = scheduledBlocks.map(DailyReportEntry.manualBlock)
             let totalManualSeconds = scheduledBlocks.reduce(0) { $0 + $1.durationSeconds }
+            var manualBlockAreaNames: [UUID: String] = [:]
+            for block in scheduledBlocks {
+                if let area = block.resolvedArea(areasByID: areasByID) {
+                    manualBlockAreaNames[block.id] = area.name
+                }
+            }
 
             return DailyReportSummary(
                 date: date,
@@ -129,7 +149,9 @@ enum ReportAggregator {
                 manualBlocks: scheduledBlocks,
                 entries: entries,
                 completedTasks: [],
+                manualBlockCompletedTasks: [:],
                 sessionAreaNames: [:],
+                manualBlockAreaNames: manualBlockAreaNames,
                 totalTrackedSeconds: 0,
                 trackedSessionCount: 0,
                 totalManualSeconds: totalManualSeconds,
@@ -150,6 +172,9 @@ enum ReportAggregator {
             }
             .sorted { $0.startedAt < $1.startedAt }
 
+        let elapsedBlockIDs = Set(elapsedManualBlocks.map(\.id))
+        let scopedManualBlockTasks = manualBlockCompletedTasks.filter { elapsedBlockIDs.contains($0.key) }
+
         let entries: [DailyReportEntry] = (
             visibleSessions.map(DailyReportEntry.session) +
             elapsedManualBlocks.map(DailyReportEntry.manualBlock)
@@ -167,6 +192,13 @@ enum ReportAggregator {
             }
         }
 
+        var manualBlockAreaNames: [UUID: String] = [:]
+        for block in elapsedManualBlocks {
+            if let area = block.resolvedArea(areasByID: areasByID) {
+                manualBlockAreaNames[block.id] = area.name
+            }
+        }
+
         let trackedOnly = visibleSessions.filter { !$0.isLegacyRest }
         let totalTrackedSeconds = trackedOnly.reduce(0) { $0 + max(0, $1.durationSeconds) }
         let totalManualSeconds = elapsedManualBlocks.reduce(0) { $0 + $1.durationSeconds }
@@ -179,7 +211,9 @@ enum ReportAggregator {
             manualBlocks: elapsedManualBlocks,
             entries: entries,
             completedTasks: completedTasks,
+            manualBlockCompletedTasks: scopedManualBlockTasks,
             sessionAreaNames: sessionAreaNames,
+            manualBlockAreaNames: manualBlockAreaNames,
             totalTrackedSeconds: totalTrackedSeconds,
             trackedSessionCount: trackedOnly.count,
             totalManualSeconds: totalManualSeconds,

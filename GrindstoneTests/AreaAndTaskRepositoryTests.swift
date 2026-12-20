@@ -70,6 +70,14 @@ struct AreaAndTaskRepositoryTests {
         coordinator.createActivity(name: "Running", areaID: health.id)
         coordinator.createActivity(name: "Architecture", areaID: professional.id)
         let task = coordinator.taskStore.createTask(name: "Stretch", areaID: health.id, dueDate: Date())
+        let now = Date()
+        let manualBlock = coordinator.createManualBlock(
+            title: "Physio Visit",
+            areaID: health.id,
+            notes: "Knee mobility check",
+            startedAt: now,
+            endedAt: now.addingTimeInterval(1800)
+        )
 
         // Grouped activities sorted alphabetically by Area name
         let groupNames = coordinator.groupedActivitiesByArea.map(\.area.name)
@@ -81,7 +89,7 @@ struct AreaAndTaskRepositoryTests {
         let running = try #require(coordinator.activities.first(where: { $0.name == "Running" }))
         #expect(running.colorRGBA == updatedHealthColor)
 
-        // Deleting Health reassigns Running activity and Stretch task to the default Area ("Core")
+        // Deleting Health reassigns Running activity, Stretch task, and Physio manual block to default Area ("Core")
         #expect(coordinator.deleteArea(id: health.id))
         let runningAfter = try #require(coordinator.activities.first(where: { $0.name == "Running" }))
         #expect(runningAfter.areaID == defaultID)
@@ -92,6 +100,11 @@ struct AreaAndTaskRepositoryTests {
         let reassignedTask = try #require(resolvedToday.activeTasks.first(where: { $0.task.id == task.id }))
         #expect(reassignedTask.area.id == defaultID)
         #expect(reassignedTask.area.name == "Core")
+
+        let manualBlocksAfter = coordinator.manualBlocks(onDay: now)
+        let reassignedManual = try #require(manualBlocksAfter.first(where: { $0.id == manualBlock.id }))
+        #expect(reassignedManual.areaID == defaultID)
+        #expect(reassignedManual.notes == "Knee mobility check")
     }
 
     @Test("Completing a task records completion on viewed day, allows backdating, uncompleting restores active state, and reports include Area without highlighting Past Reports")
@@ -178,5 +191,118 @@ struct AreaAndTaskRepositoryTests {
         let fetchedForOldDay = repo.fetchRelevantCompletions(forViewedDay: oldDay, today: today, calendar: calendar)
         #expect(fetchedForOldDay.count == 1)
         #expect(calendar.isDate(fetchedForOldDay[0].scheduledDate, inSameDayAs: oldDay))
+    }
+
+    @Test("Dragging tasks onto empty space and Manual Blocks honors duration fit, past-vs-future completion, block deletion, and reports")
+    func taskToManualBlockDropOwnershipAndReports() throws {
+        let container = try makeInMemoryContainer()
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let dayStart = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 0, minute: 0))!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12, minute: 0))!
+        let pastSlot = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 9, minute: 0))!
+        let inProgressStart = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 11, minute: 45))!
+        let inProgressEnd = calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12, minute: 30))!
+
+        let coordinator = AppCoordinator(modelContainer: container, defaults: defaults)
+        let initialActivityCount = coordinator.activities.count
+        let pro = try #require(coordinator.areas.first(where: { $0.name == "Professional" }))
+        let health = try #require(coordinator.areas.first(where: { $0.name == "Health" }))
+
+        // 1. Default duration is 30m; custom duration snaps in 5m increments
+        let defaultTask = coordinator.taskStore.createTask(name: "Draft RFC", areaID: pro.id, dueDate: dayStart, today: now, calendar: calendar)
+        #expect(defaultTask.durationMinutes == 30)
+
+        let longTask = coordinator.taskStore.createTask(name: "Deep Clean", areaID: health.id, dueDate: dayStart, durationMinutes: 45, today: now, calendar: calendar)
+        #expect(longTask.durationMinutes == 45)
+
+        // 2. Dropping a 45m task into a 20m gap refuses with TaskDropFitError
+        let narrowOccupied = [
+            TimeRange(start: dayStart, end: pastSlot),
+            TimeRange(start: pastSlot.addingTimeInterval(20 * 60), end: dayStart.addingTimeInterval(24 * 3600))
+        ]
+        let longPayload = TaskDragPayload.active(
+            taskID: longTask.id,
+            scheduledDate: dayStart,
+            name: longTask.name,
+            areaID: health.id,
+            areaName: health.name,
+            durationMinutes: longTask.durationMinutes
+        )
+        let fitFailure = coordinator.dropTaskOntoEmptyTimeline(
+            longPayload,
+            atCursorTime: pastSlot.addingTimeInterval(10 * 60),
+            onDay: dayStart,
+            occupiedRanges: narrowOccupied,
+            now: now,
+            calendar: calendar
+        )
+        if case .failure(let error) = fitFailure {
+            #expect(error.requiredMinutes == 45)
+        } else {
+            Issue.record("Expected 45m task drop into 20m gap to fail")
+        }
+
+        // 3. Dropping 30m task into open past slot creates Manual Block `<<Area>> - <<Task>> Activity`
+        //    without adding a new Timer Activity, and immediately marks task completed!
+        let rfcPayload = TaskDragPayload.active(
+            taskID: defaultTask.id,
+            scheduledDate: dayStart,
+            name: defaultTask.name,
+            areaID: pro.id,
+            areaName: pro.name,
+            durationMinutes: defaultTask.durationMinutes
+        )
+        let dropResult = coordinator.dropTaskOntoEmptyTimeline(
+            rfcPayload,
+            atCursorTime: pastSlot,
+            onDay: dayStart,
+            occupiedRanges: [],
+            now: now,
+            calendar: calendar
+        )
+        let createdBlock = try dropResult.get()
+        #expect(createdBlock.title == "Professional - Draft RFC Activity")
+        #expect(createdBlock.areaID == pro.id)
+        #expect(createdBlock.durationSeconds == 30 * 60)
+        #expect(coordinator.activities.count == initialActivityCount)
+
+        // Task is completed inside the Manual Block (not duplicated in standalone report tasks)
+        let reportAfterPastDrop = coordinator.dayReport(for: dayStart, asOf: now, calendar: calendar)
+        #expect(reportAfterPastDrop.completedTasks.isEmpty)
+        #expect(reportAfterPastDrop.manualBlockCompletedTasks[createdBlock.id]?.map(\.name) == ["Draft RFC"])
+        #expect(reportAfterPastDrop.totalCompletedTaskCount == 1)
+
+        // 4. Dropping an active task onto an in-progress block (`endedAt > now`) keeps it OPEN & linked,
+        //    without changing block's Area or duration!
+        let inProgressBlock = coordinator.createManualBlock(
+            title: "Midday Errands",
+            areaID: pro.id,
+            startedAt: inProgressStart,
+            endedAt: inProgressEnd
+        )
+        coordinator.dropTask(longPayload, ontoManualBlock: inProgressBlock, now: now, calendar: calendar)
+        let resolvedNow = coordinator.taskStore.resolvedTasks(forDay: dayStart, now: now, calendar: calendar)
+        let stillOpen = try #require(resolvedNow.activeTasks.first(where: { $0.task.id == longTask.id }))
+        #expect(stillOpen.task.linkedManualBlockID == inProgressBlock.id)
+        #expect(coordinator.manualBlocks(onDay: dayStart, calendar: calendar).first(where: { $0.id == inProgressBlock.id })?.areaID == pro.id)
+
+        // Checking off that linked task later preserves its block ownership in Reports once the block elapses
+        coordinator.taskStore.completeTask(stillOpen, onViewedDay: dayStart, now: now, calendar: calendar)
+        let afterBlockEnded = inProgressEnd.addingTimeInterval(60)
+        let reportAfterCheckoff = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
+        #expect(reportAfterCheckoff.completedTasks.isEmpty)
+        #expect(reportAfterCheckoff.manualBlockCompletedTasks[inProgressBlock.id]?.map(\.name) == ["Deep Clean"])
+        #expect(reportAfterCheckoff.totalCompletedTaskCount == 2)
+
+        // 5. Deleting a Manual Block that owns completed tasks leaves them completed as standalone tasks!
+        coordinator.deleteManualBlock(id: createdBlock.id)
+        let reportAfterDelete = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
+        #expect(reportAfterDelete.completedTasks.map(\.name) == ["Draft RFC"])
+        #expect(reportAfterDelete.manualBlockCompletedTasks[createdBlock.id] == nil)
+        #expect(reportAfterDelete.totalCompletedTaskCount == 2)
     }
 }

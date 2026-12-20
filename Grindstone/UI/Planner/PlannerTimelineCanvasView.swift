@@ -9,13 +9,16 @@ enum PlannerSelection: Equatable, Hashable {
 struct PlannerCanvasActions {
     let createManualBlock: (_ start: Date, _ end: Date) -> ManualTimeBlockRecord
     let requestCreateTrackedSession: (_ preferredStart: Date) -> Void
-    let updateManualBlockTitle: (_ id: UUID, _ title: String) -> Void
+    let updateManualBlock: (_ id: UUID, _ title: String, _ areaID: UUID?, _ notes: String, _ start: Date, _ end: Date) -> Void
     let updateManualBlockRange: (_ id: UUID, _ start: Date, _ end: Date) -> Void
     let deleteManualBlock: (_ id: UUID) -> Void
-    let commitCopiedBlock: (_ title: String, _ start: Date, _ end: Date) -> Void
+    let commitCopiedBlock: (_ source: ManualTimeBlockRecord, _ start: Date, _ end: Date) -> Void
     let updateTrackedSession: (_ id: UUID, _ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
     let updateTrackedSessionRange: (_ id: UUID, _ start: Date, _ end: Date, _ shiftPauses: Bool) -> Void
     let requestDeleteTrackedSession: (_ block: PlannerTrackedBlock) -> Void
+    let dropTaskOntoManualBlock: (_ payload: TaskDragPayload, _ block: ManualTimeBlockRecord) -> Void
+    let dropTaskOntoEmptySpace: (_ payload: TaskDragPayload, _ cursorTime: Date) -> Void
+    let unlinkOwnedTask: (_ owned: ManualBlockOwnedTask) -> Void
 }
 
 private enum ActiveCanvasDrag {
@@ -29,12 +32,15 @@ private enum ActiveCanvasDrag {
 /// Interactive 24-hour timeline canvas composing the grid, tracked Activity blocks, manual blocks,
 /// drag-to-create selection box, floating copy-snap overlay, and canvas keyboard shortcuts.
 struct PlannerTimelineCanvasView: View {
+    let coordinator: AppCoordinator
     let dayStart: Date
     let dayEnd: Date
     let now: Date
     let trackedBlocks: [PlannerTrackedBlock]
     let manualBlocks: [ManualTimeBlockRecord]
+    let ownedTasksByManualBlockID: [UUID: [ManualBlockOwnedTask]]
     let activities: [ActivityDescriptor]
+    let areasByID: [UUID: AreaDescriptor]
     let pauseColor: Color
     @Binding var selectedItem: PlannerSelection?
     @Binding var editingBlockID: UUID?
@@ -89,14 +95,15 @@ struct PlannerTimelineCanvasView: View {
                 if let activeCopy = floatingCopySource ?? optionDragCopySource {
                     PlannerFloatingCopyOverlay(
                         sourceBlock: activeCopy,
+                        sourceAreaColor: activeCopy.resolvedArea(areasByID: areasByID)?.color,
                         isInteractiveOverlay: floatingCopySource != nil,
                         dayStart: dayStart,
                         dayEnd: dayEnd,
                         now: now,
                         occupiedRanges: allOccupiedRanges,
                         cursorY: $floatingCursorY,
-                        onCommit: { title, start, end in
-                            actions.commitCopiedBlock(title, start, end)
+                        onCommit: { source, start, end in
+                            actions.commitCopiedBlock(source, start, end)
                             floatingCopySource = nil
                             floatingCursorY = nil
                         }
@@ -195,6 +202,15 @@ struct PlannerTimelineCanvasView: View {
                         activeDrag = .none
                     }
             )
+            .dropDestination(for: String.self) { droppedStrings, location in
+                guard let first = droppedStrings.first,
+                      let payload = TaskDragPayload.decode(from: first) else {
+                    return false
+                }
+                let cursorTime = PlannerTimelineMetrics.date(forY: location.y, dayStart: dayStart)
+                actions.dropTaskOntoEmptySpace(payload, cursorTime)
+                return true
+            }
     }
 
     @ViewBuilder
@@ -284,14 +300,21 @@ struct PlannerTimelineCanvasView: View {
             let effectiveRange = activeManualRange(for: block) ?? block.timeRange
             let topY = PlannerTimelineMetrics.yPosition(for: effectiveRange.start, dayStart: dayStart)
             let height = max(12, PlannerTimelineMetrics.yPosition(for: effectiveRange.end, dayStart: dayStart) - topY)
+            let otherOccupied = occupiedRanges(excludingManualID: block.id)
 
             ManualBlockView(
+                coordinator: coordinator,
                 block: block,
+                area: block.resolvedArea(areasByID: areasByID),
+                ownedTasks: ownedTasksByManualBlockID[block.id] ?? [],
                 displayRange: effectiveRange,
                 blockHeight: height,
                 isSelected: selectedItem == .manual(block.id),
                 isEditing: editingBlockID == block.id,
                 isNewlyCreated: newlyCreatedBlockID == block.id,
+                dayStart: dayStart,
+                dayEnd: dayEnd,
+                occupiedRanges: otherOccupied,
                 onSelect: {
                     selectedItem = .manual(block.id)
                     if editingBlockID != block.id {
@@ -303,10 +326,20 @@ struct PlannerTimelineCanvasView: View {
                     newlyCreatedBlockID = nil
                     editingBlockID = block.id
                 },
-                onCommitEdit: { updatedTitle in
-                    actions.updateManualBlockTitle(block.id, updatedTitle)
+                onDismissEdit: {
                     if editingBlockID == block.id { editingBlockID = nil }
                     if newlyCreatedBlockID == block.id { newlyCreatedBlockID = nil }
+                },
+                onSaveEdits: { updatedTitle, updatedAreaID, updatedNotes, updatedStart, updatedEnd in
+                    actions.updateManualBlock(block.id, updatedTitle, updatedAreaID, updatedNotes, updatedStart, updatedEnd)
+                    if editingBlockID == block.id { editingBlockID = nil }
+                    if newlyCreatedBlockID == block.id { newlyCreatedBlockID = nil }
+                },
+                onDropTask: { payload in
+                    actions.dropTaskOntoManualBlock(payload, block)
+                },
+                onUnlinkTask: { owned in
+                    actions.unlinkOwnedTask(owned)
                 },
                 onCopy: { beginFloatingCopy(from: block) },
                 onDelete: {
@@ -326,7 +359,7 @@ struct PlannerTimelineCanvasView: View {
                         original: block.timeRange,
                         edge: edge,
                         target: targetDate,
-                        occupied: occupiedRanges(excludingManualID: block.id),
+                        occupied: otherOccupied,
                         dayStart: dayStart,
                         dayEnd: dayEnd
                     )
@@ -445,7 +478,7 @@ struct PlannerTimelineCanvasView: View {
                 dayStart: dayStart,
                 dayEnd: dayEnd
             ) {
-                actions.commitCopiedBlock(source.title, snapped.start, snapped.end)
+                actions.commitCopiedBlock(source, snapped.start, snapped.end)
             }
             floatingCursorY = nil
 

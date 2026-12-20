@@ -15,6 +15,7 @@ struct TaskQuickCreateView: View {
     @State private var isRecurring: Bool = false
     @State private var recurrenceFrequency: TaskRecurrencePickerView.RecurrenceFrequency = .daily
     @State private var selectedWeekdays: Set<Weekday> = [Weekday.from(date: Date())]
+    @State private var durationMinutes: Int = TaskItemRecord.defaultDurationMinutes
     @State private var isExpanded: Bool = false
 
     private var selectedArea: AreaDescriptor {
@@ -110,6 +111,10 @@ struct TaskQuickCreateView: View {
                         Text(isRecurring ? currentRecurrence.summaryText : shortDateLabel)
                             .font(.caption2.weight(.medium))
                             .lineLimit(1)
+                        Text("· \(DurationFormatter.humanReadable(seconds: durationMinutes * 60))")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .lineLimit(1)
                     }
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
@@ -120,7 +125,7 @@ struct TaskQuickCreateView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("Configure due date or recurrence")
+                .help("Configure duration, due date, or recurrence")
 
                 Spacer(minLength: 0)
             }
@@ -172,6 +177,8 @@ struct TaskQuickCreateView: View {
                         .strokeBorder(.separator.opacity(0.55), lineWidth: 0.75)
                 )
 
+            TaskDurationStepperView(durationMinutes: $durationMinutes)
+
             HStack {
                 Toggle("Recurring", isOn: $isRecurring)
                     .toggleStyle(.switch)
@@ -218,10 +225,12 @@ struct TaskQuickCreateView: View {
             areaID: selectedArea.id,
             dueDate: isRecurring ? nil : dueDate,
             isRecurring: isRecurring,
-            recurrence: recurrence
+            recurrence: recurrence,
+            durationMinutes: durationMinutes
         )
         name = ""
         details = ""
+        durationMinutes = TaskItemRecord.defaultDurationMinutes
         hasCustomDueDate = false
         dueDate = Calendar.current.startOfDay(for: viewedDay)
         if isExpanded {

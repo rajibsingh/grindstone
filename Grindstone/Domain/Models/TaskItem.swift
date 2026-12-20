@@ -113,6 +113,11 @@ enum TaskRecurrence: Equatable, Hashable, Codable, Sendable {
 
 /// Immutable value-type projection of a Task for domain logic, UI, and unit tests.
 struct TaskItemRecord: Identifiable, Equatable, Hashable, Sendable {
+    static let defaultDurationMinutes = 30
+    static let minimumDurationMinutes = 5
+    static let maximumDurationMinutes = 480
+    static let durationStepMinutes = 5
+
     let id: UUID
     let name: String
     let details: String
@@ -123,6 +128,9 @@ struct TaskItemRecord: Identifiable, Equatable, Hashable, Sendable {
     let recurrenceStartDate: Date
     let archivedOnDay: Date?
     let isCompleted: Bool
+    let durationMinutes: Int
+    let linkedManualBlockID: UUID?
+    let linkedScheduledDate: Date?
     let manualSortOrder: Int?
     let createdAt: Date
 
@@ -137,6 +145,9 @@ struct TaskItemRecord: Identifiable, Equatable, Hashable, Sendable {
         recurrenceStartDate: Date = Calendar.current.startOfDay(for: Date()),
         archivedOnDay: Date? = nil,
         isCompleted: Bool = false,
+        durationMinutes: Int = TaskItemRecord.defaultDurationMinutes,
+        linkedManualBlockID: UUID? = nil,
+        linkedScheduledDate: Date? = nil,
         manualSortOrder: Int? = nil,
         createdAt: Date = Date()
     ) {
@@ -150,8 +161,25 @@ struct TaskItemRecord: Identifiable, Equatable, Hashable, Sendable {
         self.recurrenceStartDate = recurrenceStartDate
         self.archivedOnDay = archivedOnDay
         self.isCompleted = isRecurring ? false : isCompleted
+        self.durationMinutes = Self.normalizedDurationMinutes(durationMinutes)
+        self.linkedManualBlockID = linkedManualBlockID
+        self.linkedScheduledDate = linkedManualBlockID == nil ? nil : linkedScheduledDate
         self.manualSortOrder = manualSortOrder
         self.createdAt = createdAt
+    }
+
+    var durationInterval: TimeInterval {
+        TimeInterval(durationMinutes * 60)
+    }
+
+    var formattedDuration: String {
+        DurationFormatter.humanReadable(seconds: durationMinutes * 60)
+    }
+
+    static func normalizedDurationMinutes(_ raw: Int) -> Int {
+        let clamped = min(maximumDurationMinutes, max(minimumDurationMinutes, raw))
+        let snapped = Int((Double(clamped) / Double(durationStepMinutes)).rounded()) * durationStepMinutes
+        return min(maximumDurationMinutes, max(minimumDurationMinutes, snapped))
     }
 }
 
@@ -168,6 +196,9 @@ final class TaskItem {
     var recurrenceStartDate: Date
     var archivedOnDay: Date? = nil
     var isCompleted: Bool = false
+    var durationMinutes: Int = 30
+    var linkedManualBlockID: UUID? = nil
+    var linkedScheduledDate: Date? = nil
     var manualSortOrder: Int? = nil
     var createdAt: Date
 
@@ -182,6 +213,9 @@ final class TaskItem {
         recurrenceStartDate: Date = Calendar.current.startOfDay(for: Date()),
         archivedOnDay: Date? = nil,
         isCompleted: Bool = false,
+        durationMinutes: Int = TaskItemRecord.defaultDurationMinutes,
+        linkedManualBlockID: UUID? = nil,
+        linkedScheduledDate: Date? = nil,
         manualSortOrder: Int? = nil,
         createdAt: Date = Date()
     ) {
@@ -195,6 +229,9 @@ final class TaskItem {
         self.recurrenceStartDate = recurrenceStartDate
         self.archivedOnDay = archivedOnDay
         self.isCompleted = isRecurring ? false : isCompleted
+        self.durationMinutes = TaskItemRecord.normalizedDurationMinutes(durationMinutes)
+        self.linkedManualBlockID = linkedManualBlockID
+        self.linkedScheduledDate = linkedManualBlockID == nil ? nil : linkedScheduledDate
         self.manualSortOrder = manualSortOrder
         self.createdAt = createdAt
     }
@@ -229,6 +266,9 @@ final class TaskItem {
             recurrenceStartDate: recurrenceStartDate,
             archivedOnDay: archivedOnDay,
             isCompleted: isCompleted,
+            durationMinutes: durationMinutes,
+            linkedManualBlockID: linkedManualBlockID,
+            linkedScheduledDate: linkedScheduledDate,
             manualSortOrder: manualSortOrder,
             createdAt: createdAt
         )

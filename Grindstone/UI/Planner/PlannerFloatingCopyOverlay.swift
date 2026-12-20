@@ -4,13 +4,14 @@ import SwiftUI
 /// large enough to fit the copied block's duration (`click` to place, `Esc` to cancel).
 struct PlannerFloatingCopyOverlay: View {
     let sourceBlock: ManualTimeBlockRecord
+    let sourceAreaColor: Color?
     let isInteractiveOverlay: Bool
     let dayStart: Date
     let dayEnd: Date
     let now: Date
     let occupiedRanges: [TimeRange]
     @Binding var cursorY: CGFloat?
-    let onCommit: (_ title: String, _ start: Date, _ end: Date) -> Void
+    let onCommit: (_ source: ManualTimeBlockRecord, _ start: Date, _ end: Date) -> Void
 
     var body: some View {
         let fallbackDate = (now >= dayStart && now <= dayEnd) ? now : sourceBlock.startedAt
@@ -36,7 +37,7 @@ struct PlannerFloatingCopyOverlay: View {
                     }
                     .onTapGesture {
                         if let snapped {
-                            onCommit(sourceBlock.title, snapped.start, snapped.end)
+                            onCommit(sourceBlock, snapped.start, snapped.end)
                         }
                     }
             }
@@ -72,7 +73,7 @@ struct PlannerFloatingCopyOverlay: View {
     }
 
     private func ghostCard(title: String, subtitle: String, isValid: Bool) -> some View {
-        let tint: Color = isValid ? .accentColor : .red
+        let tint: Color = isValid ? (sourceAreaColor ?? .accentColor) : .red
         return RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(tint.opacity(isValid ? 0.16 : 0.10))
             .overlay(

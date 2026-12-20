@@ -356,6 +356,8 @@ enum PlannerCollisionResolver {
             let moved = ManualTimeBlockRecord(
                 id: block.id,
                 title: block.title,
+                areaID: block.areaID,
+                notes: block.notes,
                 startedAt: newStart,
                 endedAt: newEnd,
                 createdAt: block.createdAt
@@ -366,6 +368,8 @@ enum PlannerCollisionResolver {
         let todayPart = ManualTimeBlockRecord(
             id: block.id,
             title: block.title,
+            areaID: block.areaID,
+            notes: block.notes,
             startedAt: newStart,
             endedAt: dayEnd,
             createdAt: block.createdAt
@@ -373,6 +377,8 @@ enum PlannerCollisionResolver {
         let tomorrowPart = ManualTimeBlockRecord(
             id: UUID(),
             title: block.title,
+            areaID: block.areaID,
+            notes: block.notes,
             startedAt: dayEnd,
             endedAt: newEnd,
             createdAt: block.createdAt

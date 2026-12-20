@@ -16,6 +16,7 @@ struct TaskCompletionRecord: Identifiable, Equatable, Hashable, Sendable {
     let areaNameSnapshot: String
     let areaColorSnapshotRGBA: RGBAColor
     let wasRecurring: Bool
+    let manualBlockID: UUID?
 
     init(
         id: UUID = UUID(),
@@ -28,7 +29,8 @@ struct TaskCompletionRecord: Identifiable, Equatable, Hashable, Sendable {
         areaID: UUID,
         areaNameSnapshot: String,
         areaColorSnapshotRGBA: RGBAColor = .defaultFocusBlue,
-        wasRecurring: Bool = false
+        wasRecurring: Bool = false,
+        manualBlockID: UUID? = nil
     ) {
         self.id = id
         self.taskID = taskID
@@ -41,6 +43,7 @@ struct TaskCompletionRecord: Identifiable, Equatable, Hashable, Sendable {
         self.areaNameSnapshot = areaNameSnapshot
         self.areaColorSnapshotRGBA = areaColorSnapshotRGBA
         self.wasRecurring = wasRecurring
+        self.manualBlockID = manualBlockID
     }
 
     func resolvedAreaName(areasByID: [UUID: AreaDescriptor]) -> String {
@@ -66,6 +69,7 @@ final class TaskCompletion {
     var areaNameSnapshot: String
     var areaColorSnapshotData: Data? = nil
     var wasRecurring: Bool = false
+    var manualBlockID: UUID? = nil
 
     init(
         id: UUID = UUID(),
@@ -78,7 +82,8 @@ final class TaskCompletion {
         areaID: UUID,
         areaNameSnapshot: String,
         areaColorSnapshotRGBA: RGBAColor = .defaultFocusBlue,
-        wasRecurring: Bool = false
+        wasRecurring: Bool = false,
+        manualBlockID: UUID? = nil
     ) {
         self.id = id
         self.taskID = taskID
@@ -91,6 +96,7 @@ final class TaskCompletion {
         self.areaNameSnapshot = areaNameSnapshot
         self.areaColorSnapshotData = JSONCodec.encode(areaColorSnapshotRGBA)
         self.wasRecurring = wasRecurring
+        self.manualBlockID = manualBlockID
     }
 
     var areaColorSnapshotRGBA: RGBAColor {
@@ -118,7 +124,8 @@ final class TaskCompletion {
             areaID: areaID,
             areaNameSnapshot: areaNameSnapshot,
             areaColorSnapshotRGBA: areaColorSnapshotRGBA,
-            wasRecurring: wasRecurring
+            wasRecurring: wasRecurring,
+            manualBlockID: manualBlockID
         )
     }
 }

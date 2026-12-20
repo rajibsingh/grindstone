@@ -34,8 +34,8 @@ enum MarkdownReportFormatter {
             if summary.totalPausedSeconds > 0 {
                 metrics += " · **Paused:** \(summary.formattedTotalPaused)"
             }
-            if !summary.completedTasks.isEmpty {
-                let taskLabel = summary.completedTaskCount == 1 ? "1 task" : "\(summary.completedTaskCount) tasks"
+            if summary.totalCompletedTaskCount > 0 {
+                let taskLabel = summary.totalCompletedTaskCount == 1 ? "1 task" : "\(summary.totalCompletedTaskCount) tasks"
                 metrics += " · **Completed Tasks:** \(taskLabel)"
             }
             summaryMetrics = metrics
@@ -49,8 +49,8 @@ enum MarkdownReportFormatter {
 
         if !summary.entries.isEmpty || summary.completedTasks.isEmpty {
             lines.append("")
-            lines.append("| Time | Area | Activity | Type | Duration | Notes |")
-            lines.append("| --- | --- | --- | --- | --- | --- |")
+            lines.append("| Time | Area | Activity | Type | Duration | Tasks | Notes |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- |")
 
             for entry in summary.entries {
                 switch entry {
@@ -64,17 +64,21 @@ enum MarkdownReportFormatter {
                     let durationCell = DurationFormatter.humanReadable(seconds: session.durationSeconds)
                     let notesCell = escapeCell(combinedNotes(for: session, timeFormatter: timeFormatter))
 
-                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) | \(notesCell) |")
+                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) |  | \(notesCell) |")
 
                 case .manualBlock(let block):
                     let start = timeFormatter.string(from: block.startedAt)
                     let end = timeFormatter.string(from: block.endedAt)
                     let timeCell = start == end ? start : "\(start) – \(end)"
+                    let areaCell = escapeCell(summary.manualBlockAreaNames[block.id] ?? "")
                     let activityCell = escapeCell(block.title)
                     let typeCell = summary.isFutureSchedule ? "Scheduled" : "Manual"
                     let durationCell = DurationFormatter.humanReadable(seconds: block.durationSeconds)
+                    let ownedTasks = summary.manualBlockCompletedTasks[block.id] ?? []
+                    let tasksCell = ownedTasks.map { escapeCell($0.name) }.joined(separator: ", ")
+                    let notesCell = escapeCell(block.notes)
 
-                    lines.append("| \(timeCell) |  | \(activityCell) | \(typeCell) | \(durationCell) |  |")
+                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) | \(tasksCell) | \(notesCell) |")
                 }
             }
         }

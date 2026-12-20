@@ -86,6 +86,8 @@ struct SessionRowView: View {
 /// Read-only report row for a Manual / Scheduled Time Block (editing and deleting happen in the Planner View).
 struct ManualBlockReportRowView: View {
     let block: ManualTimeBlockRecord
+    var area: AreaDescriptor? = nil
+    var completedTasks: [CompletedTaskReportEntry] = []
     var badgeLabel: String = "Manual"
 
     private var timeRangeText: String {
@@ -96,7 +98,7 @@ struct ManualBlockReportRowView: View {
         HStack(alignment: .top, spacing: 12) {
             RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                 .strokeBorder(style: StrokeStyle(lineWidth: 1.25, dash: [2.5, 2]))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(area?.color ?? .secondary)
                 .frame(width: 9, height: 9)
                 .padding(.top, 5)
 
@@ -106,6 +108,16 @@ struct ManualBlockReportRowView: View {
                         .font(.body)
                         .fontWeight(.medium)
                         .lineLimit(1)
+
+                    if let area {
+                        Text(area.name)
+                            .font(.caption2)
+                            .fontWeight(.medium)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(area.color.opacity(0.14)))
+                            .foregroundStyle(area.color)
+                    }
 
                     Text(badgeLabel)
                         .font(.caption2)
@@ -124,6 +136,31 @@ struct ManualBlockReportRowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+
+                if !completedTasks.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(completedTasks) { task in
+                            HStack(spacing: 5) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(task.areaColorRGBA.color)
+                                Text(task.name)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary.opacity(0.85))
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+
+                if !block.notes.isEmpty {
+                    Text(block.notes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
+                }
             }
 
             Spacer(minLength: 8)

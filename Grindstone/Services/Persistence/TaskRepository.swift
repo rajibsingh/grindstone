@@ -106,6 +106,7 @@ final class TaskRepository {
         dueDate: Date?,
         isRecurring: Bool,
         recurrence: TaskRecurrence?,
+        durationMinutes: Int = TaskItemRecord.defaultDurationMinutes,
         today: Date = Date(),
         calendar: Calendar = .current
     ) -> TaskItem {
@@ -121,7 +122,8 @@ final class TaskRepository {
             dueDate: normalizedDue,
             isRecurring: isRecurring,
             recurrence: isRecurring ? (recurrence ?? .daily) : nil,
-            recurrenceStartDate: normalizedToday
+            recurrenceStartDate: normalizedToday,
+            durationMinutes: durationMinutes
         )
         modelContext.insert(item)
         saveContext()
@@ -137,6 +139,7 @@ final class TaskRepository {
         dueDate: Date?,
         isRecurring: Bool,
         recurrence: TaskRecurrence?,
+        durationMinutes: Int? = nil,
         effectiveFromDay today: Date = Date(),
         calendar: Calendar = .current
     ) -> TaskItem? {
@@ -154,6 +157,9 @@ final class TaskRepository {
         item.isRecurring = isRecurring
         item.dueDate = isRecurring ? nil : calendar.startOfDay(for: dueDate ?? item.dueDate ?? today)
         item.recurrence = isRecurring ? (recurrence ?? .daily) : nil
+        if let durationMinutes {
+            item.durationMinutes = TaskItemRecord.normalizedDurationMinutes(durationMinutes)
+        }
         if isRecurring {
             item.isCompleted = false
         }
@@ -193,10 +199,26 @@ final class TaskRepository {
         scheduledDate: Date,
         completedDate: Date,
         completedAt: Date = Date(),
+        manualBlockID: UUID? = nil,
         calendar: Calendar = .current
     ) -> TaskCompletion {
         let normalizedScheduled = calendar.startOfDay(for: scheduledDate)
         let normalizedCompleted = calendar.startOfDay(for: completedDate)
+        let persisted = self.task(byID: task.id)
+
+        // If no explicit block ID was passed, preserve any planned block association for this occurrence.
+        var effectiveBlockID = manualBlockID
+        if effectiveBlockID == nil,
+           let persisted,
+           let plannedBlockID = persisted.linkedManualBlockID {
+            let matchesOccurrence = persisted.linkedScheduledDate.map {
+                calendar.isDate($0, inSameDayAs: normalizedScheduled)
+            } ?? true
+            if matchesOccurrence {
+                effectiveBlockID = plannedBlockID
+            }
+        }
+
         let completion = TaskCompletion(
             taskID: task.id,
             scheduledDate: normalizedScheduled,
@@ -207,14 +229,112 @@ final class TaskRepository {
             areaID: area.id,
             areaNameSnapshot: area.name,
             areaColorSnapshotRGBA: area.colorRGBA,
-            wasRecurring: task.isRecurring
+            wasRecurring: task.isRecurring,
+            manualBlockID: effectiveBlockID
         )
         modelContext.insert(completion)
-        if !task.isRecurring, let persisted = self.task(byID: task.id) {
-            persisted.isCompleted = true
+        if let persisted {
+            if !task.isRecurring {
+                persisted.isCompleted = true
+            }
+            persisted.linkedManualBlockID = nil
+            persisted.linkedScheduledDate = nil
         }
         saveContext()
         return completion
+    }
+
+    func linkOpenTask(
+        taskID: UUID,
+        toManualBlockID manualBlockID: UUID,
+        scheduledDate: Date,
+        calendar: Calendar = .current
+    ) {
+        guard let item = task(byID: taskID) else { return }
+        item.linkedManualBlockID = manualBlockID
+        item.linkedScheduledDate = calendar.startOfDay(for: scheduledDate)
+        saveContext()
+    }
+
+    func unlinkOpenTask(taskID: UUID) {
+        guard let item = task(byID: taskID) else { return }
+        item.linkedManualBlockID = nil
+        item.linkedScheduledDate = nil
+        saveContext()
+    }
+
+    func linkCompletion(completionID: UUID, toManualBlockID manualBlockID: UUID) {
+        guard let record = completion(byID: completionID) else { return }
+        record.manualBlockID = manualBlockID
+        saveContext()
+    }
+
+    func unlinkCompletion(completionID: UUID) {
+        guard let record = completion(byID: completionID) else { return }
+        record.manualBlockID = nil
+        saveContext()
+    }
+
+    /// Detaches all planned open tasks and completed tasks from a deleted Manual Block.
+    /// Completed tasks stay completed (as standalone completed tasks); open tasks remain open.
+    func detachTasksFromManualBlock(manualBlockID: UUID) {
+        let blockID: UUID? = manualBlockID
+        let completionPredicate = #Predicate<TaskCompletion> { $0.manualBlockID == blockID }
+        let linkedCompletions = (try? modelContext.fetch(FetchDescriptor<TaskCompletion>(predicate: completionPredicate))) ?? []
+        var didMutate = false
+        for completion in linkedCompletions {
+            completion.manualBlockID = nil
+            didMutate = true
+        }
+
+        let taskPredicate = #Predicate<TaskItem> { $0.linkedManualBlockID == blockID }
+        let linkedTasks = (try? modelContext.fetch(FetchDescriptor<TaskItem>(predicate: taskPredicate))) ?? []
+        for task in linkedTasks {
+            task.linkedManualBlockID = nil
+            task.linkedScheduledDate = nil
+            didMutate = true
+        }
+
+        if didMutate {
+            saveContext()
+        }
+    }
+
+    /// Bounded query fetching only open tasks and completed task records owned by the specified Manual Blocks.
+    func fetchOwnedTaskRecords(
+        forManualBlockIDs blockIDs: Set<UUID>
+    ) -> (plannedTasks: [TaskItem], completions: [TaskCompletion]) {
+        guard !blockIDs.isEmpty else { return ([], []) }
+
+        let taskPredicate = #Predicate<TaskItem> { item in
+            if let linkedID = item.linkedManualBlockID {
+                return !item.isCompleted && blockIDs.contains(linkedID)
+            } else {
+                return false
+            }
+        }
+        let planned = (try? modelContext.fetch(
+            FetchDescriptor<TaskItem>(
+                predicate: taskPredicate,
+                sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+            )
+        )) ?? []
+
+        let completionPredicate = #Predicate<TaskCompletion> { completion in
+            if let linkedID = completion.manualBlockID {
+                return blockIDs.contains(linkedID)
+            } else {
+                return false
+            }
+        }
+        let completions = (try? modelContext.fetch(
+            FetchDescriptor<TaskCompletion>(
+                predicate: completionPredicate,
+                sortBy: [SortDescriptor(\.completedAt, order: .forward)]
+            )
+        )) ?? []
+
+        return (planned, completions)
     }
 
     func uncompleteTask(completionID: UUID) {

@@ -54,10 +54,18 @@ final class PlannerStore {
     @discardableResult
     func createManualBlock(
         title: String = "Untitled",
+        areaID: UUID? = nil,
+        notes: String = "",
         startedAt: Date,
         endedAt: Date
     ) -> ManualTimeBlockRecord {
-        let created = manualBlockRepository.create(title: title, startedAt: startedAt, endedAt: endedAt)
+        let created = manualBlockRepository.create(
+            title: title,
+            areaID: areaID,
+            notes: notes,
+            startedAt: startedAt,
+            endedAt: endedAt
+        )
         invalidateManualBlocks()
         return created.record
     }
@@ -65,12 +73,16 @@ final class PlannerStore {
     func updateManualBlock(
         id: UUID,
         title: String? = nil,
+        areaID: UUID?? = nil,
+        notes: String? = nil,
         startedAt: Date? = nil,
         endedAt: Date? = nil
     ) {
         guard manualBlockRepository.update(
             id: id,
             title: title,
+            areaID: areaID,
+            notes: notes,
             startedAt: startedAt,
             endedAt: endedAt
         ) != nil else { return }
@@ -80,6 +92,15 @@ final class PlannerStore {
     func deleteManualBlock(id: UUID) {
         manualBlockRepository.delete(id: id)
         invalidateManualBlocks()
+    }
+
+    func reassignManualBlocks(fromAreaID: UUID, toAreaID: UUID) {
+        manualBlockRepository.reassignBlocks(fromAreaID: fromAreaID, toAreaID: toAreaID)
+        invalidateManualBlocks()
+    }
+
+    func bumpManualBlocksRevision() {
+        manualBlocksRevision += 1
     }
 
     func applyManualBlockPushBatch(updated: [ManualTimeBlockRecord], created: [ManualTimeBlockRecord]) {
@@ -186,7 +207,9 @@ final class PlannerStore {
     func dayReport(
         for date: Date,
         completedTasks: [CompletedTaskReportEntry],
+        manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
         activitiesByID: [UUID: ActivityDescriptor],
+        areasByID: [UUID: AreaDescriptor] = [:],
         asOf now: Date = Date(),
         calendar: Calendar = .current
     ) -> DailyReportSummary {
@@ -197,7 +220,9 @@ final class PlannerStore {
             sessions: sessions,
             manualBlocks: blocks,
             completedTasks: completedTasks,
+            manualBlockCompletedTasks: manualBlockCompletedTasks,
             activitiesByID: activitiesByID,
+            areasByID: areasByID,
             asOf: now,
             calendar: calendar
         )

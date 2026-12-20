@@ -8,6 +8,8 @@ import SwiftUI
 struct TasksPaneView: View {
     let coordinator: AppCoordinator
 
+    @State private var targetedReorderTaskID: UUID?
+
     private var viewedDay: Date {
         coordinator.plannerDisplayedDay
     }
@@ -106,28 +108,51 @@ struct TasksPaneView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(20)
         } else {
-            List {
-                ForEach(items) { item in
-                    ActiveTaskRowView(
-                        coordinator: coordinator,
-                        item: item,
-                        viewedDay: viewedDay
-                    )
-                    .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .moveDisabled(!item.isEditable)
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 6) {
+                    ForEach(items) { item in
+                        ActiveTaskRowView(
+                            coordinator: coordinator,
+                            item: item,
+                            viewedDay: viewedDay
+                        )
+                        .overlay(alignment: .top) {
+                            if targetedReorderTaskID == item.task.id {
+                                Capsule()
+                                    .fill(Color.accentColor)
+                                    .frame(height: 2.5)
+                                    .padding(.horizontal, 4)
+                                    .offset(y: -3)
+                            }
+                        }
+                        .dropDestination(for: String.self) { droppedStrings, _ in
+                            targetedReorderTaskID = nil
+                            guard item.isEditable,
+                                  let first = droppedStrings.first,
+                                  let payload = TaskDragPayload.decode(from: first),
+                                  case .active(let draggedTaskID, _, _, _, _, _) = payload,
+                                  draggedTaskID != item.task.id,
+                                  let fromIndex = items.firstIndex(where: { $0.task.id == draggedTaskID }),
+                                  let toIndex = items.firstIndex(where: { $0.task.id == item.task.id }) else {
+                                return false
+                            }
+                            var reordered = items
+                            let moved = reordered.remove(at: fromIndex)
+                            reordered.insert(moved, at: toIndex)
+                            coordinator.taskStore.reorderActiveTasks(orderedTaskIDs: reordered.map(\.task.id))
+                            return true
+                        } isTargeted: { targeted in
+                            if targeted && item.isEditable {
+                                targetedReorderTaskID = item.task.id
+                            } else if targetedReorderTaskID == item.task.id {
+                                targetedReorderTaskID = nil
+                            }
+                        }
+                    }
                 }
-                .onMove { source, destination in
-                    var reordered = items
-                    reordered.move(fromOffsets: source, toOffset: destination)
-                    let orderedIDs = reordered.map(\.task.id)
-                    coordinator.taskStore.reorderActiveTasks(orderedTaskIDs: orderedIDs)
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .padding(.vertical, 4)
         }
     }
 

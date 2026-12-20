@@ -75,3 +75,33 @@ struct TaskRecurrencePickerView: View {
         }
     }
 }
+
+/// Compact 5-minute increment duration stepper (5m – 8h, default 30m) shared by Task creation & editing.
+struct TaskDurationStepperView: View {
+    @Binding var durationMinutes: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Duration")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Text(DurationFormatter.humanReadable(seconds: durationMinutes * 60))
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .frame(minWidth: 42, alignment: .trailing)
+
+            Stepper(
+                "",
+                value: $durationMinutes,
+                in: TaskItemRecord.minimumDurationMinutes...TaskItemRecord.maximumDurationMinutes,
+                step: TaskItemRecord.durationStepMinutes
+            )
+            .labelsHidden()
+            .controlSize(.small)
+        }
+    }
+}
+

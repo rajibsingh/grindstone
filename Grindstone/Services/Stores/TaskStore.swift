@@ -1,8 +1,8 @@
 import Foundation
 
 /// Focused domain store owning Task CRUD, completion lifecycle, manual reordering,
-/// and a bounded 2-day LRU cache of resolved day tasks so SwiftUI redraws never
-/// re-query SQLite or re-decode recurrence/color JSON blobs.
+/// Manual Block task ownership, and a bounded 2-day LRU cache of resolved day tasks so SwiftUI
+/// redraws never re-query SQLite or re-decode recurrence/color JSON blobs.
 @MainActor
 @Observable
 final class TaskStore {
@@ -25,6 +25,7 @@ final class TaskStore {
 
     @ObservationIgnored private var cache: [CacheKey: CacheEntry] = [:]
     @ObservationIgnored private var accessCounter: UInt64 = 0
+    @ObservationIgnored private var ownedTasksCache: (blockIDs: Set<UUID>, map: [UUID: [ManualBlockOwnedTask]])?
 
     init(
         taskRepository: TaskRepository,
@@ -34,6 +35,10 @@ final class TaskStore {
         self.taskRepository = taskRepository
         self.maxCachedDays = max(1, maxCachedDays)
         self.areaProvider = areaProvider
+    }
+
+    func taskRecord(byID id: UUID) -> TaskItemRecord? {
+        taskRepository.task(byID: id)?.record
     }
 
     func resolvedTasks(
@@ -82,45 +87,100 @@ final class TaskStore {
         return resolved
     }
 
-    /// Lightweight report query for a single day's completed tasks. Reuses the bounded cache
-    /// when available, otherwise performs a single 1-day predicated fetch.
-    func completedTaskReportEntries(
+    /// Returns planned and completed tasks owned by the given Manual Block IDs (cached by ID set).
+    func ownedTasks(forManualBlockIDs blockIDs: Set<UUID>) -> [UUID: [ManualBlockOwnedTask]] {
+        guard !blockIDs.isEmpty else { return [:] }
+        if let cached = ownedTasksCache, cached.blockIDs == blockIDs {
+            return cached.map
+        }
+
+        let (areasByID, defaultArea) = areaProvider()
+        let fetched = taskRepository.fetchOwnedTaskRecords(forManualBlockIDs: blockIDs)
+        var result: [UUID: [ManualBlockOwnedTask]] = [:]
+
+        for completion in fetched.completions {
+            guard let blockID = completion.manualBlockID else { continue }
+            let record = completion.record
+            let entry = ManualBlockOwnedTask(
+                id: "completed-\(record.id.uuidString)",
+                taskID: record.taskID,
+                completionID: record.id,
+                name: record.taskNameSnapshot,
+                details: record.detailsSnapshot,
+                areaName: record.resolvedAreaName(areasByID: areasByID),
+                areaColorRGBA: record.resolvedColorRGBA(areasByID: areasByID),
+                wasRecurring: record.wasRecurring
+            )
+            result[blockID, default: []].append(entry)
+        }
+
+        for task in fetched.plannedTasks {
+            guard let blockID = task.linkedManualBlockID else { continue }
+            let area = areasByID[task.areaID] ?? defaultArea
+            let entry = ManualBlockOwnedTask(
+                id: "planned-\(task.id.uuidString)",
+                taskID: task.id,
+                completionID: nil,
+                name: task.name,
+                details: task.details,
+                areaName: area.name,
+                areaColorRGBA: area.colorRGBA,
+                wasRecurring: task.isRecurring
+            )
+            result[blockID, default: []].append(entry)
+        }
+
+        ownedTasksCache = (blockIDs: blockIDs, map: result)
+        return result
+    }
+
+    /// Returns both standalone completed tasks (`manualBlockID == nil`) for `date` and completed tasks
+    /// grouped by owning Manual Block ID (for the day's Manual Blocks).
+    func reportCompletedTasks(
         onDay date: Date,
+        manualBlockIDs: Set<UUID>,
         asOf now: Date = Date(),
         calendar: Calendar = .current
-    ) -> [CompletedTaskReportEntry] {
+    ) -> (standalone: [CompletedTaskReportEntry], byManualBlockID: [UUID: [CompletedTaskReportEntry]]) {
         let viewedDay = calendar.startOfDay(for: date)
-        let todayDay = calendar.startOfDay(for: now)
-        let key = CacheKey(
-            viewedDay: viewedDay,
-            todayDay: todayDay,
-            timeZoneID: calendar.timeZone.identifier
-        )
-        if let hit = cache[key] {
-            return hit.resolved.completedTasks.map { item in
+        let (areasByID, _) = areaProvider()
+
+        let dayCompletions = taskRepository.fetchCompletions(onDay: viewedDay, calendar: calendar).map(\.record)
+        let standalone = dayCompletions
+            .filter { $0.manualBlockID == nil }
+            .map { completion in
                 CompletedTaskReportEntry(
-                    id: item.completion.id,
-                    name: item.completion.taskNameSnapshot,
-                    details: item.completion.detailsSnapshot,
-                    areaName: item.areaName,
-                    areaColorRGBA: item.areaColorRGBA,
-                    wasRecurring: item.completion.wasRecurring
+                    id: completion.id,
+                    name: completion.taskNameSnapshot,
+                    details: completion.detailsSnapshot,
+                    areaName: completion.resolvedAreaName(areasByID: areasByID),
+                    areaColorRGBA: completion.resolvedColorRGBA(areasByID: areasByID),
+                    wasRecurring: completion.wasRecurring
                 )
+            }
+
+        var byBlock: [UUID: [CompletedTaskReportEntry]] = [:]
+        if !manualBlockIDs.isEmpty {
+            let owned = ownedTasks(forManualBlockIDs: manualBlockIDs)
+            for (blockID, items) in owned {
+                let completedOnly = items.compactMap { item -> CompletedTaskReportEntry? in
+                    guard let completionID = item.completionID else { return nil }
+                    return CompletedTaskReportEntry(
+                        id: completionID,
+                        name: item.name,
+                        details: item.details,
+                        areaName: item.areaName,
+                        areaColorRGBA: item.areaColorRGBA,
+                        wasRecurring: item.wasRecurring
+                    )
+                }
+                if !completedOnly.isEmpty {
+                    byBlock[blockID] = completedOnly
+                }
             }
         }
 
-        let (areasByID, _) = areaProvider()
-        let completions = taskRepository.fetchCompletions(onDay: viewedDay, calendar: calendar).map(\.record)
-        return completions.map { completion in
-            CompletedTaskReportEntry(
-                id: completion.id,
-                name: completion.taskNameSnapshot,
-                details: completion.detailsSnapshot,
-                areaName: completion.resolvedAreaName(areasByID: areasByID),
-                areaColorRGBA: completion.resolvedColorRGBA(areasByID: areasByID),
-                wasRecurring: completion.wasRecurring
-            )
-        }
+        return (standalone: standalone, byManualBlockID: byBlock)
     }
 
     @discardableResult
@@ -131,6 +191,7 @@ final class TaskStore {
         dueDate: Date? = nil,
         isRecurring: Bool = false,
         recurrence: TaskRecurrence? = nil,
+        durationMinutes: Int = TaskItemRecord.defaultDurationMinutes,
         today: Date = Date(),
         calendar: Calendar = .current
     ) -> TaskItemRecord {
@@ -143,6 +204,7 @@ final class TaskStore {
             dueDate: dueDate,
             isRecurring: isRecurring,
             recurrence: recurrence,
+            durationMinutes: durationMinutes,
             today: today,
             calendar: calendar
         )
@@ -158,6 +220,7 @@ final class TaskStore {
         dueDate: Date?,
         isRecurring: Bool,
         recurrence: TaskRecurrence?,
+        durationMinutes: Int? = nil,
         today: Date = Date(),
         calendar: Calendar = .current
     ) {
@@ -171,6 +234,7 @@ final class TaskStore {
             dueDate: dueDate,
             isRecurring: isRecurring,
             recurrence: recurrence,
+            durationMinutes: durationMinutes,
             effectiveFromDay: today,
             calendar: calendar
         ) != nil else { return }
@@ -185,6 +249,7 @@ final class TaskStore {
     func completeTask(
         _ resolved: ResolvedActiveTask,
         onViewedDay viewedDay: Date,
+        manualBlockID: UUID? = nil,
         now: Date = Date(),
         calendar: Calendar = .current
     ) {
@@ -198,8 +263,67 @@ final class TaskStore {
             scheduledDate: resolved.scheduledDate,
             completedDate: defaultCompletedDate,
             completedAt: now,
+            manualBlockID: manualBlockID,
             calendar: calendar
         )
+        invalidateCacheAndBumpRevision()
+    }
+
+    func completeTaskByID(
+        taskID: UUID,
+        scheduledDate: Date,
+        completedDate: Date,
+        manualBlockID: UUID,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
+        guard let persisted = taskRepository.task(byID: taskID) else { return }
+        let (areasByID, defaultArea) = areaProvider()
+        let area = areasByID[persisted.areaID] ?? defaultArea
+        _ = taskRepository.completeTask(
+            task: persisted.record,
+            area: area,
+            scheduledDate: scheduledDate,
+            completedDate: completedDate,
+            completedAt: now,
+            manualBlockID: manualBlockID,
+            calendar: calendar
+        )
+        invalidateCacheAndBumpRevision()
+    }
+
+    func linkOpenTask(
+        taskID: UUID,
+        toManualBlockID manualBlockID: UUID,
+        scheduledDate: Date,
+        calendar: Calendar = .current
+    ) {
+        taskRepository.linkOpenTask(
+            taskID: taskID,
+            toManualBlockID: manualBlockID,
+            scheduledDate: scheduledDate,
+            calendar: calendar
+        )
+        invalidateCacheAndBumpRevision()
+    }
+
+    func unlinkOpenTask(taskID: UUID) {
+        taskRepository.unlinkOpenTask(taskID: taskID)
+        invalidateCacheAndBumpRevision()
+    }
+
+    func linkCompletion(completionID: UUID, toManualBlockID manualBlockID: UUID) {
+        taskRepository.linkCompletion(completionID: completionID, toManualBlockID: manualBlockID)
+        invalidateCacheAndBumpRevision()
+    }
+
+    func unlinkCompletion(completionID: UUID) {
+        taskRepository.unlinkCompletion(completionID: completionID)
+        invalidateCacheAndBumpRevision()
+    }
+
+    func detachTasksFromManualBlock(manualBlockID: UUID) {
+        taskRepository.detachTasksFromManualBlock(manualBlockID: manualBlockID)
         invalidateCacheAndBumpRevision()
     }
 
@@ -235,6 +359,7 @@ final class TaskStore {
 
     func invalidateCacheAndBumpRevision() {
         cache.removeAll(keepingCapacity: true)
+        ownedTasksCache = nil
         revision += 1
     }
 }

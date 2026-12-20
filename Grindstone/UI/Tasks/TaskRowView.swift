@@ -14,7 +14,27 @@ struct ActiveTaskRowView: View {
         item.area.color
     }
 
+    private var dragPayload: TaskDragPayload {
+        TaskDragPayload.active(
+            taskID: item.task.id,
+            scheduledDate: item.scheduledDate,
+            name: item.task.name,
+            areaID: item.area.id,
+            areaName: item.area.name,
+            durationMinutes: item.task.durationMinutes
+        )
+    }
+
     var body: some View {
+        rowContent
+            .modifier(ConditionalTaskDraggableModifier(
+                isEnabled: item.isEditable,
+                payload: dragPayload,
+                tint: areaColor
+            ))
+    }
+
+    private var rowContent: some View {
         HStack(alignment: .top, spacing: 8) {
             // Left Area color accent bar
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -65,6 +85,24 @@ struct ActiveTaskRowView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
                     .background(Capsule().fill(areaColor.opacity(0.12)))
+
+                    // Duration badge
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 8.5))
+                        Text(item.task.formattedDuration)
+                            .font(.caption2)
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.secondary)
+
+                    // Linked-to-block indicator for planned open tasks
+                    if item.task.linkedManualBlockID != nil {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(areaColor)
+                            .help("Linked to a scheduled Manual Block")
+                    }
 
                     // Recurrence badge
                     if let recurrence = item.task.recurrence {
@@ -175,6 +213,17 @@ struct CompletedTaskRowView: View {
     @State private var isHovering = false
     @State private var isInspectorPresented = false
 
+    private var dragPayload: TaskDragPayload {
+        TaskDragPayload.completed(
+            completionID: item.completion.id,
+            taskID: item.completion.taskID,
+            name: item.completion.taskNameSnapshot,
+            areaID: item.completion.areaID,
+            areaName: item.areaName,
+            durationMinutes: item.sourceTask?.durationMinutes ?? TaskItemRecord.defaultDurationMinutes
+        )
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             Button {
@@ -209,6 +258,12 @@ struct CompletedTaskRowView: View {
                         Image(systemName: "repeat")
                             .font(.system(size: 8.5))
                             .foregroundStyle(.tertiary)
+                    }
+                    if item.completion.manualBlockID != nil {
+                        Image(systemName: "link")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(item.areaColorRGBA.color.opacity(0.75))
+                            .help("Completed as part of a Manual Block")
                     }
                 }
             }
@@ -248,5 +303,67 @@ struct CompletedTaskRowView: View {
                 onDismiss: { isInspectorPresented = false }
             )
         }
+        .draggable(dragPayload.encodedString()) {
+            TaskDragPreviewBadge(
+                name: item.completion.taskNameSnapshot,
+                areaName: item.areaName,
+                durationMinutes: dragPayload.durationMinutes,
+                tint: item.areaColorRGBA.color
+            )
+        }
+    }
+}
+
+private struct ConditionalTaskDraggableModifier: ViewModifier {
+    let isEnabled: Bool
+    let payload: TaskDragPayload
+    let tint: Color
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.draggable(payload.encodedString()) {
+                TaskDragPreviewBadge(
+                    name: payload.name,
+                    areaName: payload.areaName,
+                    durationMinutes: payload.durationMinutes,
+                    tint: tint
+                )
+            }
+        } else {
+            content
+        }
+    }
+}
+
+private struct TaskDragPreviewBadge: View {
+    let name: String
+    let areaName: String
+    let durationMinutes: Int
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(tint)
+                .frame(width: 8, height: 8)
+            Text(name)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+            Text("· \(DurationFormatter.humanReadable(seconds: durationMinutes * 60))")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(.regularMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(tint.opacity(0.75), style: StrokeStyle(lineWidth: 1.25, dash: [4, 2.5]))
+        )
     }
 }

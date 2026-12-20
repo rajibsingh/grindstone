@@ -38,6 +38,7 @@ struct DayReportWindowView: View {
 
     var body: some View {
         let activitiesByID = coordinator.activitiesByID
+        let areasByID = coordinator.areasByID
         return VStack(alignment: .leading, spacing: 0) {
             headerView
             Divider()
@@ -61,6 +62,8 @@ struct DayReportWindowView: View {
                                 case .manualBlock(let block):
                                     ManualBlockReportRowView(
                                         block: block,
+                                        area: block.resolvedArea(areasByID: areasByID),
+                                        completedTasks: summary.manualBlockCompletedTasks[block.id] ?? [],
                                         badgeLabel: summary.isFutureSchedule ? "Scheduled" : "Manual"
                                     )
                                 }
@@ -165,7 +168,7 @@ struct DayReportWindowView: View {
 
                     SummaryMetricCard(
                         title: "Tasks Done",
-                        value: "\(summary.completedTaskCount)",
+                        value: "\(summary.totalCompletedTaskCount)",
                         subtitle: nil,
                         icon: "checklist.checked",
                         tint: coordinator.preferences.defaultAreaColor

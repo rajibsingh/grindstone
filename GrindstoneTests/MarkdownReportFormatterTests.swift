@@ -27,13 +27,20 @@ struct MarkdownReportFormatterTests {
             notes: "Drafted spec",
             pauseIntervals: [PauseInterval(startedAt: pauseStart, endedAt: pauseEnd)]
         )
+        let proArea = AreaDescriptor(name: "Professional", colorRGBA: RGBAColor.activityPalette[1])
         let manual = ManualTimeBlockRecord(
             id: UUID(),
             title: "Design Review",
+            areaID: proArea.id,
+            notes: "Approved API shape",
             startedAt: manualStart,
             endedAt: manualEnd
         )
-        let completedTask = CompletedTaskReportEntry(
+        let blockTask = CompletedTaskReportEntry(
+            name: "Review API schemas",
+            areaName: "Professional"
+        )
+        let standaloneTask = CompletedTaskReportEntry(
             name: "Finalize RFC",
             details: "Shared with team",
             areaName: "Professional"
@@ -43,7 +50,9 @@ struct MarkdownReportFormatterTests {
             date: start,
             sessions: [session],
             manualBlocks: [manual],
-            completedTasks: [completedTask],
+            completedTasks: [standaloneTask],
+            manualBlockCompletedTasks: [manual.id: [blockTask]],
+            areasByID: [proArea.id: proArea],
             asOf: manualEnd
         )
         let markdown = MarkdownReportFormatter.format(
@@ -53,12 +62,13 @@ struct MarkdownReportFormatterTests {
         )
 
         #expect(markdown.contains("# Daily Report — December 16, 2026"))
-        #expect(markdown.contains("**Tracked Work:** 25m (1 session) · **Other Work:** 30m (1 block) · **Paused:** 5m · **Completed Tasks:** 1 task"))
-        #expect(markdown.contains("| Time | Area | Activity | Type | Duration | Notes |"))
-        #expect(markdown.contains("| Professional | Architecture | Tracked | 25m | Drafted spec [Paused 5m ("))
-        #expect(markdown.contains("|  | Design Review | Manual | 30m |  |"))
+        #expect(markdown.contains("**Tracked Work:** 25m (1 session) · **Other Work:** 30m (1 block) · **Paused:** 5m · **Completed Tasks:** 2 tasks"))
+        #expect(markdown.contains("| Time | Area | Activity | Type | Duration | Tasks | Notes |"))
+        #expect(markdown.contains("| Professional | Architecture | Tracked | 25m |  | Drafted spec [Paused 5m ("))
+        #expect(markdown.contains("| Professional | Design Review | Manual | 30m | Review API schemas | Approved API shape |"))
         #expect(markdown.contains("## Completed Tasks"))
         #expect(markdown.contains("| Finalize RFC | Professional | Shared with team |"))
+        #expect(!markdown.contains("| Review API schemas | Professional |"))
     }
 
     @Test("Escapes pipes and converts newlines in activity names and notes so Markdown tables stay valid")
@@ -88,7 +98,7 @@ struct MarkdownReportFormatterTests {
         #expect(markdown.contains("**Tracked Work:** 10m (1 session)"))
         #expect(!markdown.contains("Other Work"))
         #expect(!markdown.contains("Paused"))
-        #expect(markdown.contains("| General | A \\| B | Tracked | 10m | Line 1<br>Line 2 \\| pipe |"))
+        #expect(markdown.contains("| General | A \\| B | Tracked | 10m |  | Line 1<br>Line 2 \\| pipe |"))
     }
 
     @Test("Formats future day reports with Scheduled Work summary and Scheduled entry type")
@@ -121,6 +131,6 @@ struct MarkdownReportFormatterTests {
 
         #expect(markdown.contains("**Scheduled Work:** 45m (1 block)"))
         #expect(!markdown.contains("Tracked Work"))
-        #expect(markdown.contains("|  | Roadmap Review | Scheduled | 45m |  |"))
+        #expect(markdown.contains("|  | Roadmap Review | Scheduled | 45m |  |  |"))
     }
 }

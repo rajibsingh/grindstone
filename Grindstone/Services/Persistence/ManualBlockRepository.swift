@@ -13,6 +13,8 @@ final class ManualBlockRepository {
     func create(
         id: UUID = UUID(),
         title: String = "Untitled",
+        areaID: UUID? = nil,
+        notes: String = "",
         startedAt: Date,
         endedAt: Date,
         createdAt: Date = Date()
@@ -20,6 +22,8 @@ final class ManualBlockRepository {
         let block = ManualTimeBlock(
             id: id,
             title: title,
+            areaID: areaID,
+            notes: notes,
             startedAt: startedAt,
             endedAt: endedAt,
             createdAt: createdAt
@@ -58,10 +62,23 @@ final class ManualBlockRepository {
     }
 
     @discardableResult
-    func update(id: UUID, title: String? = nil, startedAt: Date? = nil, endedAt: Date? = nil) -> ManualTimeBlock? {
+    func update(
+        id: UUID,
+        title: String? = nil,
+        areaID: UUID?? = nil,
+        notes: String? = nil,
+        startedAt: Date? = nil,
+        endedAt: Date? = nil
+    ) -> ManualTimeBlock? {
         guard let existing = block(byID: id) else { return nil }
         if let title {
             existing.title = ManualTimeBlockRecord.normalizedTitle(title)
+        }
+        if let areaID {
+            existing.areaID = areaID
+        }
+        if let notes {
+            existing.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let startedAt {
             existing.startedAt = startedAt
@@ -76,6 +93,17 @@ final class ManualBlockRepository {
     func delete(id: UUID) {
         guard let existing = block(byID: id) else { return }
         modelContext.delete(existing)
+        saveContext()
+    }
+
+    /// Reassigns all manual blocks associated with a deleted Area onto the default fallback Area.
+    func reassignBlocks(fromAreaID: UUID, toAreaID: UUID) {
+        let predicate = #Predicate<ManualTimeBlock> { $0.areaID == fromAreaID }
+        let affected = (try? modelContext.fetch(FetchDescriptor<ManualTimeBlock>(predicate: predicate))) ?? []
+        guard !affected.isEmpty else { return }
+        for block in affected {
+            block.areaID = toAreaID
+        }
         saveContext()
     }
 
@@ -94,6 +122,8 @@ final class ManualBlockRepository {
             for record in updated {
                 if let existing = existingByID[record.id] {
                     existing.title = record.title
+                    existing.areaID = record.areaID
+                    existing.notes = record.notes
                     existing.startedAt = record.startedAt
                     existing.endedAt = record.endedAt
                 }
@@ -103,6 +133,8 @@ final class ManualBlockRepository {
             let block = ManualTimeBlock(
                 id: record.id,
                 title: record.title,
+                areaID: record.areaID,
+                notes: record.notes,
                 startedAt: record.startedAt,
                 endedAt: record.endedAt,
                 createdAt: record.createdAt

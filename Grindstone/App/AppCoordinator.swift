@@ -185,17 +185,130 @@ final class AppCoordinator {
     }
 
     @discardableResult
-    func createManualBlock(title: String = "Untitled", startedAt: Date, endedAt: Date) -> ManualTimeBlockRecord {
-        plannerStore.createManualBlock(title: title, startedAt: startedAt, endedAt: endedAt)
+    func createManualBlock(
+        title: String = "Untitled",
+        areaID: UUID? = nil,
+        notes: String = "",
+        startedAt: Date,
+        endedAt: Date
+    ) -> ManualTimeBlockRecord {
+        plannerStore.createManualBlock(
+            title: title,
+            areaID: areaID,
+            notes: notes,
+            startedAt: startedAt,
+            endedAt: endedAt
+        )
     }
 
-    func updateManualBlock(id: UUID, title: String? = nil, startedAt: Date? = nil, endedAt: Date? = nil) {
-        plannerStore.updateManualBlock(id: id, title: title, startedAt: startedAt, endedAt: endedAt)
+    func updateManualBlock(
+        id: UUID,
+        title: String? = nil,
+        areaID: UUID?? = nil,
+        notes: String? = nil,
+        startedAt: Date? = nil,
+        endedAt: Date? = nil
+    ) {
+        plannerStore.updateManualBlock(
+            id: id,
+            title: title,
+            areaID: areaID,
+            notes: notes,
+            startedAt: startedAt,
+            endedAt: endedAt
+        )
     }
 
     func deleteManualBlock(id: UUID) {
+        taskStore.detachTasksFromManualBlock(manualBlockID: id)
         plannerStore.deleteManualBlock(id: id)
         collisionCoordinator.handleManualBlockDeleted(id: id)
+    }
+
+    // MARK: - Task ↔ Manual Block Integration
+
+    func ownedTasksByManualBlockID(for manualBlocks: [ManualTimeBlockRecord]) -> [UUID: [ManualBlockOwnedTask]] {
+        taskStore.ownedTasks(forManualBlockIDs: Set(manualBlocks.map(\.id)))
+    }
+
+    /// Associates a dragged task (active or already-completed) with an existing Manual Time Block.
+    /// Past blocks (`endedAt <= now`) mark an active task completed immediately; in-progress or
+    /// future blocks (`endedAt > now`) keep an active task open and linked until checked off.
+    func dropTask(_ payload: TaskDragPayload, ontoManualBlock block: ManualTimeBlockRecord, now: Date = Date(), calendar: Calendar = .current) {
+        let isPastBlock = block.endedAt <= now
+        switch payload {
+        case .active(let taskID, let scheduledDate, _, _, _, _):
+            if isPastBlock {
+                let completedDay = calendar.startOfDay(for: block.startedAt)
+                taskStore.completeTaskByID(
+                    taskID: taskID,
+                    scheduledDate: scheduledDate,
+                    completedDate: completedDay,
+                    manualBlockID: block.id,
+                    now: now,
+                    calendar: calendar
+                )
+            } else {
+                taskStore.linkOpenTask(
+                    taskID: taskID,
+                    toManualBlockID: block.id,
+                    scheduledDate: scheduledDate,
+                    calendar: calendar
+                )
+            }
+        case .completed(let completionID, _, _, _, _, _):
+            taskStore.linkCompletion(completionID: completionID, toManualBlockID: block.id)
+        }
+        plannerStore.bumpManualBlocksRevision()
+    }
+
+    /// Attempts to drop a dragged task onto empty timeline space at `cursorTime`.
+    /// Requires an open gap >= the task's duration; otherwise refuses and returns `.failure(TaskDropFitError)`.
+    /// On success, creates a new Manual Block named `<<Task Area>> - <<Task Name>> Activity`
+    /// with the task's Area/color and attaches the task using the past-vs-future rule.
+    @discardableResult
+    func dropTaskOntoEmptyTimeline(
+        _ payload: TaskDragPayload,
+        atCursorTime cursorTime: Date,
+        onDay viewedDay: Date,
+        occupiedRanges: [TimeRange],
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Result<ManualTimeBlockRecord, TaskDropFitError> {
+        let durationMinutes = payload.durationMinutes
+        let duration = TimeInterval(durationMinutes * 60)
+        let dayBounds = calendar.dayBounds(for: viewedDay)
+
+        guard let snapped = PlannerCollisionResolver.floatingSnapRange(
+            duration: duration,
+            cursorTime: cursorTime,
+            occupied: occupiedRanges,
+            dayStart: dayBounds.start,
+            dayEnd: dayBounds.end
+        ) else {
+            return .failure(TaskDropFitError(taskName: payload.name, requiredMinutes: durationMinutes))
+        }
+
+        let resolvedArea = areasByID[payload.areaID] ?? defaultArea
+        let blockTitle = "\(resolvedArea.name) - \(payload.name) Activity"
+        let created = plannerStore.createManualBlock(
+            title: blockTitle,
+            areaID: resolvedArea.id,
+            notes: "",
+            startedAt: snapped.start,
+            endedAt: snapped.end
+        )
+        dropTask(payload, ontoManualBlock: created, now: now, calendar: calendar)
+        return .success(created)
+    }
+
+    func unlinkOwnedTask(_ owned: ManualBlockOwnedTask) {
+        if let completionID = owned.completionID {
+            taskStore.unlinkCompletion(completionID: completionID)
+        } else {
+            taskStore.unlinkOpenTask(taskID: owned.taskID)
+        }
+        plannerStore.bumpManualBlocksRevision()
     }
 
     @discardableResult
@@ -259,11 +372,19 @@ final class AppCoordinator {
     // MARK: - Reports
 
     func dayReport(for date: Date, asOf now: Date = Date(), calendar: Calendar = .current) -> DailyReportSummary {
-        let completedTasks = taskStore.completedTaskReportEntries(onDay: date, asOf: now, calendar: calendar)
+        let dayManualBlocks = plannerStore.manualBlocks(onDay: date, calendar: calendar)
+        let taskBreakdown = taskStore.reportCompletedTasks(
+            onDay: date,
+            manualBlockIDs: Set(dayManualBlocks.map(\.id)),
+            asOf: now,
+            calendar: calendar
+        )
         return plannerStore.dayReport(
             for: date,
-            completedTasks: completedTasks,
+            completedTasks: taskBreakdown.standalone,
+            manualBlockCompletedTasks: taskBreakdown.byManualBlockID,
             activitiesByID: activitiesByID,
+            areasByID: areasByID,
             asOf: now,
             calendar: calendar
         )
@@ -283,11 +404,13 @@ final class AppCoordinator {
                 self.timerEngine.handleActivityUpdated(updated)
             }
             self.plannerStore.bumpSessionsRevision()
+            self.plannerStore.bumpManualBlocksRevision()
             self.taskStore.invalidateCacheAndBumpRevision()
         }
 
         areaActivityStore.onAreaDeleted = { [weak self] deletedID, fallbackID in
             self?.taskStore.reassignTasks(fromAreaID: deletedID, toAreaID: fallbackID)
+            self?.plannerStore.reassignManualBlocks(fromAreaID: deletedID, toAreaID: fallbackID)
         }
 
         areaActivityStore.onActivitySelectedForCreate = { [weak self] created in

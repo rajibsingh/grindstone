@@ -21,6 +21,7 @@ struct PlannerWindowView: View {
     @State private var floatingCopySource: ManualTimeBlockRecord?
     @State private var clipboardBlock: ManualTimeBlockRecord?
     @State private var pendingDeleteSession: PlannerTrackedBlock?
+    @State private var pendingTaskDropFitError: TaskDropFitError?
     @State private var newTrackedSessionDraft: NewTrackedSessionDraft?
     @State private var hasScrolledInitially = false
 
@@ -44,6 +45,8 @@ struct PlannerWindowView: View {
             // Observe mutations and phase transitions without observing per-second `elapsedSeconds`.
             let _ = coordinator.sessionsRevision
             let _ = coordinator.manualBlocksRevision
+            let _ = coordinator.tasksRevision
+            let _ = coordinator.areas
             let _ = coordinator.activities
             let _ = coordinator.timerEngine.runState
             let _ = coordinator.timerEngine.activePeriodStartedAt
@@ -51,6 +54,7 @@ struct PlannerWindowView: View {
 
             let trackedBlocks = coordinator.plannerTrackedBlocks(forDay: displayedDay, now: now, calendar: calendar)
             let manualBlocks = coordinator.manualBlocks(onDay: displayedDay, calendar: calendar)
+            let ownedTasksByBlockID = coordinator.ownedTasksByManualBlockID(for: manualBlocks)
             let allOccupied = trackedBlocks.map(\.timeRange) + manualBlocks.map(\.timeRange)
             let canvasActions = PlannerCanvasActions(
                 createManualBlock: { start, end in
@@ -63,8 +67,15 @@ struct PlannerWindowView: View {
                         occupied: allOccupied
                     )
                 },
-                updateManualBlockTitle: { id, title in
-                    coordinator.updateManualBlock(id: id, title: title)
+                updateManualBlock: { id, title, areaID, notes, start, end in
+                    coordinator.updateManualBlock(
+                        id: id,
+                        title: title,
+                        areaID: .some(areaID),
+                        notes: notes,
+                        startedAt: start,
+                        endedAt: end
+                    )
                 },
                 updateManualBlockRange: { id, start, end in
                     coordinator.updateManualBlock(id: id, startedAt: start, endedAt: end)
@@ -72,8 +83,14 @@ struct PlannerWindowView: View {
                 deleteManualBlock: { id in
                     coordinator.deleteManualBlock(id: id)
                 },
-                commitCopiedBlock: { title, start, end in
-                    let created = coordinator.createManualBlock(title: title, startedAt: start, endedAt: end)
+                commitCopiedBlock: { source, start, end in
+                    let created = coordinator.createManualBlock(
+                        title: source.title,
+                        areaID: source.areaID,
+                        notes: source.notes,
+                        startedAt: start,
+                        endedAt: end
+                    )
                     selectedItem = .manual(created.id)
                 },
                 updateTrackedSession: { id, activity, notes, startedAt, endedAt in
@@ -96,6 +113,29 @@ struct PlannerWindowView: View {
                 requestDeleteTrackedSession: { block in
                     guard !block.isLive, block.sessionID != nil else { return }
                     pendingDeleteSession = block
+                },
+                dropTaskOntoManualBlock: { payload, block in
+                    coordinator.dropTask(payload, ontoManualBlock: block, now: Date(), calendar: calendar)
+                    selectedItem = .manual(block.id)
+                },
+                dropTaskOntoEmptySpace: { payload, cursorTime in
+                    let result = coordinator.dropTaskOntoEmptyTimeline(
+                        payload,
+                        atCursorTime: cursorTime,
+                        onDay: displayedDay,
+                        occupiedRanges: allOccupied,
+                        now: Date(),
+                        calendar: calendar
+                    )
+                    switch result {
+                    case .success(let created):
+                        selectedItem = .manual(created.id)
+                    case .failure(let error):
+                        pendingTaskDropFitError = error
+                    }
+                },
+                unlinkOwnedTask: { owned in
+                    coordinator.unlinkOwnedTask(owned)
                 }
             )
 
@@ -135,12 +175,15 @@ struct PlannerWindowView: View {
 
                     ScrollView(.vertical) {
                         PlannerTimelineCanvasView(
+                            coordinator: coordinator,
                             dayStart: dayBounds.start,
                             dayEnd: dayBounds.end,
                             now: now,
                             trackedBlocks: trackedBlocks,
                             manualBlocks: manualBlocks,
+                            ownedTasksByManualBlockID: ownedTasksByBlockID,
                             activities: coordinator.activities,
+                            areasByID: coordinator.areasByID,
                             pauseColor: coordinator.preferences.pauseColor,
                             selectedItem: $selectedItem,
                             editingBlockID: $editingBlockID,
@@ -220,6 +263,20 @@ struct PlannerWindowView: View {
             }
         } message: { block in
             Text("Delete \"\(block.activityName)\" (\(TimeFormatters.compactRangeWithMinutes(from: block.start, to: block.end)))? This cannot be undone.")
+        }
+        .alert(
+            "Task Doesn't Fit Here",
+            isPresented: Binding(
+                get: { pendingTaskDropFitError != nil },
+                set: { if !$0 { pendingTaskDropFitError = nil } }
+            ),
+            presenting: pendingTaskDropFitError
+        ) { _ in
+            Button("OK", role: .cancel) {
+                pendingTaskDropFitError = nil
+            }
+        } message: { error in
+            Text(error.message)
         }
     }
 

@@ -112,21 +112,31 @@ struct PersistenceRepositoryTests {
         let midnight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 0, minute: 0))!
         let nextDayEnd = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 0, minute: 15))!
 
+        let areaID = UUID()
         let created = repo.create(title: "   ", startedAt: day1, endedAt: day1.addingTimeInterval(25 * 60))
         #expect(created.title == "Untitled")
+        #expect(created.areaID == nil)
+        #expect(created.notes == "")
 
-        _ = repo.update(id: created.id, title: "Late Ops")
-        #expect(repo.block(byID: created.id)?.title == "Late Ops")
+        _ = repo.update(id: created.id, title: "Late Ops", areaID: .some(areaID), notes: "  On-call handoff  ")
+        let fetchedAfterUpdate = repo.block(byID: created.id)
+        #expect(fetchedAfterUpdate?.title == "Late Ops")
+        #expect(fetchedAfterUpdate?.areaID == areaID)
+        #expect(fetchedAfterUpdate?.notes == "On-call handoff")
 
         let todayTrimmed = ManualTimeBlockRecord(
             id: created.id,
             title: "Late Ops",
+            areaID: areaID,
+            notes: "On-call handoff",
             startedAt: day1.addingTimeInterval(20 * 60),
             endedAt: midnight
         )
         let tomorrowOverflow = ManualTimeBlockRecord(
             id: UUID(),
             title: "Late Ops",
+            areaID: areaID,
+            notes: "On-call handoff",
             startedAt: midnight,
             endedAt: nextDayEnd
         )
@@ -136,9 +146,13 @@ struct PersistenceRepositoryTests {
         let day2Blocks = repo.fetchBlocks(onDay: midnight, calendar: calendar)
         #expect(day1Blocks.count == 1)
         #expect(day1Blocks[0].endedAt == midnight)
+        #expect(day1Blocks[0].areaID == areaID)
+        #expect(day1Blocks[0].notes == "On-call handoff")
         #expect(day2Blocks.count == 1)
         #expect(day2Blocks[0].startedAt == midnight)
         #expect(day2Blocks[0].endedAt == nextDayEnd)
+        #expect(day2Blocks[0].areaID == areaID)
+        #expect(day2Blocks[0].notes == "On-call handoff")
 
         repo.delete(id: created.id)
         #expect(repo.fetchBlocks(onDay: day1, calendar: calendar).isEmpty)

@@ -62,9 +62,11 @@ enum MarkdownReportFormatter {
                     let activityCell = escapeCell(session.activityNameSnapshot)
                     let typeCell = session.isLegacyRest ? "Legacy Rest" : "Tracked"
                     let durationCell = DurationFormatter.humanReadable(seconds: session.durationSeconds)
+                    let ownedTasks = summary.blockCompletedTasks[session.id] ?? []
+                    let tasksCell = ownedTasks.map { escapeCell($0.name) }.joined(separator: ", ")
                     let notesCell = escapeCell(combinedNotes(for: session, timeFormatter: timeFormatter))
 
-                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) |  | \(notesCell) |")
+                    lines.append("| \(timeCell) | \(areaCell) | \(activityCell) | \(typeCell) | \(durationCell) | \(tasksCell) | \(notesCell) |")
 
                 case .manualBlock(let block):
                     let start = timeFormatter.string(from: block.startedAt)
@@ -74,7 +76,7 @@ enum MarkdownReportFormatter {
                     let activityCell = escapeCell(block.title)
                     let typeCell = summary.isFutureSchedule ? "Scheduled" : "Manual"
                     let durationCell = DurationFormatter.humanReadable(seconds: block.durationSeconds)
-                    let ownedTasks = summary.manualBlockCompletedTasks[block.id] ?? []
+                    let ownedTasks = summary.blockCompletedTasks[block.id] ?? []
                     let tasksCell = ownedTasks.map { escapeCell($0.name) }.joined(separator: ", ")
                     let notesCell = escapeCell(block.notes)
 

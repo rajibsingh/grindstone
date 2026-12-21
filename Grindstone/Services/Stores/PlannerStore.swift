@@ -49,6 +49,10 @@ final class PlannerStore {
         dayCache.manualBlocks(onDay: date, calendar: calendar)
     }
 
+    func sessions(onDay date: Date, calendar: Calendar = .current) -> [FocusSessionRecord] {
+        dayCache.sessions(onDay: date, calendar: calendar)
+    }
+
     // MARK: - Manual Blocks
 
     @discardableResult
@@ -207,7 +211,7 @@ final class PlannerStore {
     func dayReport(
         for date: Date,
         completedTasks: [CompletedTaskReportEntry],
-        manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
+        blockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
         activitiesByID: [UUID: ActivityDescriptor],
         areasByID: [UUID: AreaDescriptor] = [:],
         asOf now: Date = Date(),
@@ -220,7 +224,7 @@ final class PlannerStore {
             sessions: sessions,
             manualBlocks: blocks,
             completedTasks: completedTasks,
-            manualBlockCompletedTasks: manualBlockCompletedTasks,
+            blockCompletedTasks: blockCompletedTasks,
             activitiesByID: activitiesByID,
             areasByID: areasByID,
             asOf: now,

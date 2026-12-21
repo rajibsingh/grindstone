@@ -4,12 +4,14 @@ import SwiftUI
 /// and read-only live details view for an actively running session.
 struct PomodoroSessionInspectorPopover: View {
     let block: PlannerTrackedBlock
+    let ownedTasks: [ManualBlockOwnedTask]
     let activities: [ActivityDescriptor]
     let pauseColor: Color
     let dayStart: Date
     let dayEnd: Date
     let occupiedRanges: [TimeRange]
     let onSave: (_ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
+    let onUnlinkTask: (ManualBlockOwnedTask) -> Void
     let onRequestDelete: () -> Void
     let onDismiss: () -> Void
 
@@ -145,6 +147,13 @@ struct PomodoroSessionInspectorPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        if !ownedTasks.isEmpty {
+            Divider()
+            OwnedTasksInspectorSection(
+                ownedTasks: ownedTasks,
+                onUnlinkTask: onUnlinkTask
+            )
+        }
         Divider()
         Text("Live session · Controlled from the Timer pane.")
             .font(.caption2)
@@ -165,6 +174,11 @@ struct PomodoroSessionInspectorPopover: View {
                 draftStart: $draftStart,
                 draftEnd: $draftEnd,
                 draftNotes: $draftNotes
+            )
+
+            OwnedTasksInspectorSection(
+                ownedTasks: ownedTasks,
+                onUnlinkTask: onUnlinkTask
             )
 
             HStack {

@@ -2,12 +2,13 @@ import SwiftUI
 
 /// Collapsible Tasks management panel displayed to the right of the Timer and Planner panels.
 /// Synced directly to `coordinator.plannerDisplayedDay`:
-/// - Top: Compact expandable Task Creation form
-/// - Middle: Active tasks for that day (initially sorted by Area, supporting drag-to-reorder)
+/// - Top header: Day context + `+` icon launcher for the floating New Task popup (`⌘N`)
+/// - Middle: Active tasks for that day (initially sorted by Area, supporting drag-to-reorder and Planner drops)
 /// - Bottom: Completed tasks for that day (grayed out with strikethrough, editable completion date)
 struct TasksPaneView: View {
     let coordinator: AppCoordinator
 
+    @Environment(\.openWindow) private var openWindow
     @State private var targetedReorderTaskID: UUID?
 
     private var viewedDay: Date {
@@ -32,12 +33,7 @@ struct TasksPaneView: View {
 
             Divider()
 
-            // Top section: Task creation
-            TaskQuickCreateView(coordinator: coordinator, viewedDay: viewedDay)
-
-            Divider()
-
-            // Middle section: Active tasks for the viewed day
+            // Active tasks for the viewed day
             activeTasksSection(resolved.activeTasks, isFutureDay: isFutureDay)
 
             Divider()
@@ -85,6 +81,21 @@ struct TasksPaneView: View {
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(Color.green.opacity(0.14)))
                 }
+
+                Button {
+                    openWindow(id: SceneID.newTask)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(coordinator.preferences.defaultAreaColor)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(coordinator.preferences.defaultAreaColor.opacity(0.14))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("New Task (⌘N)")
             }
         }
         .padding(.horizontal, 12)
@@ -101,7 +112,7 @@ struct TasksPaneView: View {
                 Text(isFutureDay ? "No tasks scheduled" : "No open tasks for this day")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
-                Text("Add a task above to plan this day.")
+                Text("Press ⌘N or click + to add a task.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }

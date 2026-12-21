@@ -54,7 +54,7 @@ struct PlannerWindowView: View {
 
             let trackedBlocks = coordinator.plannerTrackedBlocks(forDay: displayedDay, now: now, calendar: calendar)
             let manualBlocks = coordinator.manualBlocks(onDay: displayedDay, calendar: calendar)
-            let ownedTasksByBlockID = coordinator.ownedTasksByManualBlockID(for: manualBlocks)
+            let ownedTasksByBlockID = coordinator.ownedTasksByBlockID(for: manualBlocks, trackedBlocks: trackedBlocks)
             let allOccupied = trackedBlocks.map(\.timeRange) + manualBlocks.map(\.timeRange)
             let canvasActions = PlannerCanvasActions(
                 createManualBlock: { start, end in
@@ -117,6 +117,12 @@ struct PlannerWindowView: View {
                 dropTaskOntoManualBlock: { payload, block in
                     coordinator.dropTask(payload, ontoManualBlock: block, now: Date(), calendar: calendar)
                     selectedItem = .manual(block.id)
+                },
+                dropTaskOntoTrackedBlock: { payload, block in
+                    coordinator.dropTask(payload, ontoTrackedBlock: block, now: Date(), calendar: calendar)
+                    if let sessionID = block.sessionID {
+                        selectedItem = .session(sessionID)
+                    }
                 },
                 dropTaskOntoEmptySpace: { payload, cursorTime in
                     let result = coordinator.dropTaskOntoEmptyTimeline(
@@ -181,7 +187,7 @@ struct PlannerWindowView: View {
                             now: now,
                             trackedBlocks: trackedBlocks,
                             manualBlocks: manualBlocks,
-                            ownedTasksByManualBlockID: ownedTasksByBlockID,
+                            ownedTasksByBlockID: ownedTasksByBlockID,
                             activities: coordinator.activities,
                             areasByID: coordinator.areasByID,
                             pauseColor: coordinator.preferences.pauseColor,

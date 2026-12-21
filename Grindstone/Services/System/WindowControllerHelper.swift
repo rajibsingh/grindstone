@@ -93,6 +93,18 @@ enum SecondaryWindowPlacement {
             height: currentFrame.height
         )
     }
+
+    /// Computes a centered origin for a floating popup window positioned directly on top of
+    /// the main window, clamped cleanly within `visibleFrame`.
+    static func centeredOrigin(
+        for windowSize: NSSize,
+        over anchorFrame: NSRect,
+        in visibleFrame: NSRect
+    ) -> NSPoint {
+        let centeredX = anchorFrame.midX - windowSize.width / 2
+        let centeredY = anchorFrame.midY - windowSize.height / 2
+        return clamp(origin: NSPoint(x: centeredX, y: centeredY), size: windowSize, in: visibleFrame)
+    }
 }
 
 /// Controls the main Grindstone NSWindow's always-on-top level, Spaces visibility,
@@ -174,6 +186,28 @@ final class MainWindowController {
         secondaryWindow.setFrameOrigin(origin)
     }
 
+    /// Positions a popup window centered directly on top of the main window and elevates its
+    /// window level above the main window so it always remains visible even when pinned on top.
+    func positionPopupOverMainWindow(_ popupWindow: NSWindow) {
+        guard let anchorWindow = window, anchorWindow !== popupWindow else {
+            popupWindow.level = .floating
+            popupWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let screen = anchorWindow.screen ?? popupWindow.screen ?? NSScreen.main else { return }
+
+        popupWindow.level = NSWindow.Level(rawValue: max(anchorWindow.level.rawValue + 1, NSWindow.Level.floating.rawValue))
+        popupWindow.collectionBehavior = anchorWindow.collectionBehavior
+
+        let origin = SecondaryWindowPlacement.centeredOrigin(
+            for: popupWindow.frame.size,
+            over: anchorWindow.frame,
+            in: screen.visibleFrame
+        )
+        popupWindow.setFrameOrigin(origin)
+        popupWindow.makeKeyAndOrderFront(nil)
+    }
+
     private func configureAppearance(of window: NSWindow) {
         // Keep background dragging disabled so drag-to-create and block dragging on the Planner
         // never accidentally drag the window itself.
@@ -230,22 +264,31 @@ struct MainWindowAccessor: NSViewRepresentable {
 /// Invisible NSView bridge that positions a secondary window adjacent to the main window
 /// whenever it opens (including when a singleton window like Past Reports or Settings reopens).
 struct SecondaryWindowAccessor: NSViewRepresentable {
+    enum PlacementMode {
+        case adjacent
+        case centeredFloatingPopup
+    }
+
     let controller: MainWindowController
+    var mode: PlacementMode = .adjacent
 
     func makeNSView(context: Context) -> NSView {
         let view = SecondaryWindowObservingView()
         view.controller = controller
+        view.mode = mode
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let view = nsView as? SecondaryWindowObservingView else { return }
         view.controller = controller
+        view.mode = mode
         view.positionIfNeeded()
     }
 
     private final class SecondaryWindowObservingView: NSView {
         weak var controller: MainWindowController?
+        var mode: PlacementMode = .adjacent
         private weak var lastPositionedWindow: NSWindow?
         nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
 
@@ -279,12 +322,27 @@ struct SecondaryWindowAccessor: NSViewRepresentable {
                 }
             }
 
-            controller.positionSecondaryWindow(window)
+            applyPlacement(to: window, controller: controller)
             // Re-apply once on the next main runloop turn in case SwiftUI adjusts size
             // or applies default centering right after the window is created.
+            let currentMode = mode
             DispatchQueue.main.async { [weak window, weak controller] in
                 guard let window, let controller, window.isVisible else { return }
+                switch currentMode {
+                case .adjacent:
+                    controller.positionSecondaryWindow(window)
+                case .centeredFloatingPopup:
+                    controller.positionPopupOverMainWindow(window)
+                }
+            }
+        }
+
+        private func applyPlacement(to window: NSWindow, controller: MainWindowController) {
+            switch mode {
+            case .adjacent:
                 controller.positionSecondaryWindow(window)
+            case .centeredFloatingPopup:
+                controller.positionPopupOverMainWindow(window)
             }
         }
     }
@@ -292,6 +350,10 @@ struct SecondaryWindowAccessor: NSViewRepresentable {
 
 extension View {
     func positionAdjacentToMainWindow(using controller: MainWindowController) -> some View {
-        background(SecondaryWindowAccessor(controller: controller))
+        background(SecondaryWindowAccessor(controller: controller, mode: .adjacent))
+    }
+
+    func positionFloatingOverMainWindow(using controller: MainWindowController) -> some View {
+        background(SecondaryWindowAccessor(controller: controller, mode: .centeredFloatingPopup))
     }
 }

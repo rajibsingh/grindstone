@@ -32,6 +32,7 @@ Grindstone is a focused, lightweight native macOS start/stop time tracker, daily
   - **Right Column *(Collapsible)*:** **Tasks pane** synced to the Planner's currently viewed day, toggleable via the top-bar sidebar button or **View → Show/Hide Tasks Pane** (`⌘\`). Visibility persists across launches, and expanding/collapsing resizes the window while keeping its right edge anchored on screen.
   - Opens by default along the **top-right edge** of the screen. **Always on Top ("Sticky")** is enabled by default (`true`), floating above other applications and visible across macOS Spaces and full-screen apps (toggleable via both the quick **Pin button** and **Preferences**, kept in sync).
 - **Secondary Windows:** New/Edit Activity windows, New/Edit Area windows, the single reusable Daily Report window, Past Reports (accessible via the **Reports** menu bar menu), and Preferences open as **standard macOS windows** (non-floating), positioned **adjacent to the main window** — to its **left** by default, flipping to its **right** if there isn't enough room on the left.
+- **New Task Popup Window (`⌘N`):** Opens as a **floating popup window centered directly on top of the main window** (elevated above the main window even when Always on Top is enabled), triggered via **File → New Task…** (`⌘N`) or the **`+` icon button** at the top of the Tasks pane.
 - **Preferences:** Opens via the standard macOS Settings window (`⌘,`).
 
 ### Shared Time Model & Session Integrity
@@ -48,10 +49,10 @@ Shared across the Timer, Planner, and Tasks modules, designed to capture a compl
   - **Today & Past Days:** Displays that day's tracked sessions (≥ 1 min) and elapsed Manual Blocks (`endedAt <= now`) inline in chronological order, followed by a **Completed Tasks** section for tasks completed on that day, with daily totals for **Tracked Work**, **Sessions**, **Other Work (Manual)**, **Paused** time, and **Tasks Done**.
   - **Future Days:** Remains enabled and displays **Scheduled Work** (scheduled manual blocks planned for that future day) only.
   - **Row Details (Read-Only):**
-    - **Tracked Session Rows:** Area highlight color dot, activity name, Area badge, start–end timestamps, active duration, recorded pause periods/totals (when paused), and Session Notes.
+    - **Tracked Session Rows:** Area highlight color dot, activity name, Area badge, start–end timestamps, active duration, recorded pause periods/totals (when paused), inline completed tasks owned by that session (when present), and Session Notes.
     - **Manual / Scheduled Block Rows:** Dashed indicator (tinted with Area color if assigned), block title, Area badge (when assigned), `"Manual"` (or `"Scheduled"` on future days) badge, start–end timestamps, inline completed tasks owned by that block (when present), Notes (when present), and duration.
-    - **Completed Task Rows (Standalone):** Area-colored checkmark, task name, Area badge, recurring indicator (when recurring), and task description (when present). Lists **only standalone completed tasks** — tasks completed as part of a Manual Block appear under their owning block instead of being duplicated at the bottom.
-  - **Markdown Export:** An **Export Markdown** button opens a sheet displaying the day's heading, daily summary metrics (including total completed task count across both Manual Blocks and standalone tasks), a GitHub Flavored Markdown work log table (`Time`, `Area`, `Activity`, `Type`, `Duration`, `Tasks`, `Notes`) with a dedicated `Tasks` column for tasks owned by Manual Blocks, and a `## Completed Tasks` table (`Task`, `Area`, `Notes`) listing standalone completed tasks, ready to copy in one click via **Copy All**.
+    - **Completed Task Rows (Standalone):** Area-colored checkmark, task name, Area badge, recurring indicator (when recurring), and task description (when present). Lists **only standalone completed tasks** — tasks completed as part of a Tracked Session or Manual Block appear under their owning block instead of being duplicated at the bottom.
+  - **Markdown Export:** An **Export Markdown** button opens a sheet displaying the day's heading, daily summary metrics (including total completed task count across Tracked Sessions, Manual Blocks, and standalone tasks), a GitHub Flavored Markdown work log table (`Time`, `Area`, `Activity`, `Type`, `Duration`, `Tasks`, `Notes`) with a dedicated `Tasks` column for tasks owned by Tracked Sessions and Manual Blocks, and a `## Completed Tasks` table (`Task`, `Area`, `Notes`) listing standalone completed tasks, ready to copy in one click via **Copy All**.
 - **Past Reports *(Menu Bar — Reports → Past Reports…, `⌥⌘R`)*:**
   - Standard window displaying a monthly calendar widget highlighting days with recorded tracked sessions or elapsed manual blocks (days with only completed tasks are not highlighted).
   - Clicking a highlighted day opens that date in the single Day Report window.
@@ -160,18 +161,17 @@ Three buttons with appropriate icons underneath the timer:
 ### 1. Pane Layout & Calendar Synchronization
 - Lives inside the main window to the **right** of the Timer and Planner column, collapsible via the toolbar toggle button or `⌘\`.
 - Synchronized directly to the Planner's day pager (`plannerDisplayedDay`), updating its header, active tasks list, default due date, and completed tasks list whenever the user pages across past, current, or future days.
-- Organized vertically into three sections:
-  1. **Task Creation (Top — Compact & Expandable)**
+- Organized vertically into:
+  1. **Header with New Task Launcher (`+` icon / `⌘N`)**
   2. **Active Tasks for the Viewed Day (Middle)**
   3. **Completed Tasks for That Day (Bottom)**
 
-### 2. Task Creation & Fields
-- **Compact Default Form:** Shows a quick-add **Task Name** field (Enter submits immediately), a compact **Area dropdown** (with **New Area…**, Edit, and Delete), a schedule/due summary pill, an expand/collapse details toggle, and an Add button so the task list retains maximum vertical space.
-- **Expanded Fields:**
+### 2. Task Creation Popup (`⌘N` / `+` Button) & Fields
+- **Floating New Task Popup Window:** Clicking the **`+` icon** in the Tasks pane header or pressing **`⌘N`** opens a dedicated floating popup window centered on top of the main window with an auto-focused inline title field (`New Task`) and all task fields immediately accessible (`Esc` cancels, `Return` creates and closes):
   - **Name** (required)
   - **Description** (optional)
-  - **Area** (required; selected via the Area dropdown)
-  - **Duration** (default **30 minutes**, adjustable in **5-minute increments** from 5m up to 8h; shown subtly on task rows and in the compact summary pill)
+  - **Area** (required; selected via the Area dropdown with **New Area…**, Edit, and Delete)
+  - **Duration** (default **30 minutes**, adjustable in **5-minute increments** from 5m up to 8h; shown subtly on task rows)
   - **Recurring Toggle (`true`/`false`):**
     - When **off (one-off task):** displays a **Due Date** picker defaulting to the currently viewed day.
     - When **on (recurring task):** hides/disables the Due Date field and displays a **Recurrence Schedule** selector with **Daily** or **Weekly** (with individual toggle buttons for each day of the week, requiring at least one selected weekday).
@@ -200,16 +200,16 @@ Three buttons with appropriate icons underneath the timer:
 - **Completion Date:** Completing a task places it in the Completed section of the day it was completed (defaulting to Today when checked off on Today, or to the viewed past day when checked off retroactively).
 - **Un-completing & Backdating:** Clicking a completed task's checkbox un-completes it, automatically unlinking it from any owning Manual Block and restoring it to the active list. Clicking its edit/calendar action (or double-clicking) opens an inspector popover allowing the user to **edit the Completion Date to any earlier date (`≤ today`)**, cleanly moving the record to that earlier day's Completed list and Daily Report.
 
-### 6. Task ↔ Planner Integration (Drag-and-Drop to Manual Blocks)
-- **Manual Block Ownership:** Manual Time Blocks (not Tracked Sessions) can own one or more tasks.
+### 6. Task ↔ Planner Integration (Drag-and-Drop to Planner Blocks)
+- **Block Ownership:** Both **Tracked Timer Sessions** (completed or actively running/paused live sessions) and **Manual Time Blocks** can own one or more tasks.
 - **Dragging Tasks to the Planner:**
   - Both active editable tasks and already-completed tasks (to link retroactively) can be dragged from the Tasks pane onto the Planner timeline. Future read-only recurring previews are non-draggable.
-  - **Drop onto an Existing Manual Block:** Attaches the task to that block without changing the block's Area or duration.
+  - **Drop onto an Existing Tracked Session or Manual Block:** Attaches the task to that block without changing the block's Area or duration. Owned tasks display inline on the block and in the block's Inspector Popover (with one-click detach/unlink).
   - **Drop onto Empty Timeline Space:** Requires an open gap **≥ the task's duration** (if the gap is too small, refuses the drop and alerts the user). When it fits, creates a new Manual Block named **`<<Task Area>> - <<Task Name>> Activity`** with the task's Area, highlight color, and duration (without adding a new Timer Activity).
 - **Past vs. In-Progress / Future Completion Rules:**
-  - **Past Manual Blocks (`endedAt ≤ now`):** Dropping an active task immediately marks it **completed** as part of that block.
-  - **In-Progress or Future Manual Blocks (`endedAt > now`):** Dropping an active task leaves it **open** and linked to that block until the user checks it off; checking it off preserves its ownership under that Manual Block in Reports rather than listing it as a standalone completed task.
-- **Unlinking & Block Deletion:** Tasks can be detached from a block in the Manual Block Inspector Popover; unchecking a completed task unlinks it automatically; deleting a Manual Block detaches its owned tasks while keeping completed tasks **completed** as standalone entries.
+  - **Past Blocks (Completed Tracked Sessions & Elapsed Manual Blocks where `endedAt ≤ now`):** Dropping an active task immediately marks it **completed** as part of that block.
+  - **In-Progress or Future Blocks (Live Timer Sessions & Manual Blocks where `endedAt > now`):** Dropping an active task leaves it **open** and linked to that block until the user checks it off; checking it off preserves its ownership under that block in Reports rather than listing it as a standalone completed task.
+- **Unlinking & Block Deletion:** Tasks can be detached from a block in the block's Inspector Popover; unchecking a completed task unlinks it automatically; deleting an owning Tracked Session or Manual Block (or discarding a live session) detaches its owned tasks while keeping completed tasks **completed** as standalone entries.
 
 ---
 

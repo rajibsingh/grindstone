@@ -194,14 +194,11 @@ struct ManualBlockView: View {
                 .lineLimit(1)
 
             if !ownedTasks.isEmpty {
-                HStack(spacing: 2) {
-                    Image(systemName: "checklist")
-                        .font(.system(size: 8.5))
-                    Text("\(ownedTasks.count)")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(area?.color ?? .secondary)
+                BlockOwnedTasksBadge(
+                    count: ownedTasks.count,
+                    tint: area?.color ?? .secondary,
+                    fontSize: 8.5
+                )
             }
 
             if !block.notes.isEmpty {
@@ -263,14 +260,10 @@ struct ManualBlockView: View {
                 }
 
                 if !ownedTasks.isEmpty && blockHeight < 52 {
-                    HStack(spacing: 2) {
-                        Image(systemName: "checklist")
-                            .font(.system(size: 8.5))
-                        Text("\(ownedTasks.count)")
-                            .font(.system(size: 9, weight: .semibold))
-                            .monospacedDigit()
-                    }
-                    .foregroundStyle(area?.color ?? .secondary)
+                    BlockOwnedTasksBadge(
+                        count: ownedTasks.count,
+                        tint: area?.color ?? .secondary
+                    )
                 }
 
                 if !block.notes.isEmpty && blockHeight < 50 {
@@ -281,28 +274,10 @@ struct ManualBlockView: View {
             }
 
             if !ownedTasks.isEmpty && blockHeight >= 52 {
-                let maxVisible = blockHeight >= 86 ? 3 : 1
-                VStack(alignment: .leading, spacing: 1.5) {
-                    ForEach(ownedTasks.prefix(maxVisible)) { owned in
-                        HStack(spacing: 4) {
-                            Image(systemName: owned.isCompleted ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(owned.areaColorRGBA.color)
-                            Text(owned.name)
-                                .font(.caption2)
-                                .foregroundStyle(owned.isCompleted ? Color.secondary : Color.primary.opacity(0.85))
-                                .strikethrough(owned.isCompleted)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
-                    if ownedTasks.count > maxVisible {
-                        Text("+\(ownedTasks.count - maxVisible) more")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.top, 1)
+                BlockOwnedTasksInlineList(
+                    ownedTasks: ownedTasks,
+                    maxVisible: blockHeight >= 86 ? 3 : 1
+                )
             } else if !block.notes.isEmpty && blockHeight >= 50 {
                 Text(block.notes)
                     .font(.caption2)

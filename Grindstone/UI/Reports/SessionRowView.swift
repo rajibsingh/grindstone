@@ -5,6 +5,7 @@ struct SessionRowView: View {
     let session: FocusSessionRecord
     let activityColor: Color
     let areaName: String?
+    var completedTasks: [CompletedTaskReportEntry] = []
     let pauseColor: Color
 
     private var timeRangeText: String {
@@ -61,6 +62,8 @@ struct SessionRowView: View {
                         .foregroundStyle(pauseColor)
                         .padding(.top, 1)
                 }
+
+                ReportInlineCompletedTasksView(completedTasks: completedTasks)
 
                 if !session.notes.isEmpty {
                     Text(session.notes)
@@ -137,22 +140,7 @@ struct ManualBlockReportRowView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
 
-                if !completedTasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(completedTasks) { task in
-                            HStack(spacing: 5) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(task.areaColorRGBA.color)
-                                Text(task.name)
-                                    .font(.caption)
-                                    .foregroundStyle(.primary.opacity(0.85))
-                                    .lineLimit(2)
-                            }
-                        }
-                    }
-                    .padding(.top, 2)
-                }
+                ReportInlineCompletedTasksView(completedTasks: completedTasks)
 
                 if !block.notes.isEmpty {
                     Text(block.notes)
@@ -219,5 +207,29 @@ struct CompletedTaskReportRowView: View {
             Spacer(minLength: 8)
         }
         .padding(.vertical, 5)
+    }
+}
+
+/// Shared inline list of completed tasks owned by a Tracked Session or Manual Block in Daily Reports.
+private struct ReportInlineCompletedTasksView: View {
+    let completedTasks: [CompletedTaskReportEntry]
+
+    var body: some View {
+        if !completedTasks.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(completedTasks) { task in
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(task.areaColorRGBA.color)
+                        Text(task.name)
+                            .font(.caption)
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .padding(.top, 2)
+        }
     }
 }

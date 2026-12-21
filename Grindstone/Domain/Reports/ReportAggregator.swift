@@ -59,10 +59,10 @@ struct DailyReportSummary: Equatable, Sendable {
     let sessions: [FocusSessionRecord]
     let manualBlocks: [ManualTimeBlockRecord]
     let entries: [DailyReportEntry]
-    /// Standalone completed tasks (not owned by a Manual Block).
+    /// Standalone completed tasks (not owned by a Planner block).
     let completedTasks: [CompletedTaskReportEntry]
-    /// Completed tasks owned by each elapsed Manual Block on this day.
-    let manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]]
+    /// Completed tasks owned by each Tracked Session or elapsed Manual Block on this day.
+    let blockCompletedTasks: [UUID: [CompletedTaskReportEntry]]
     let sessionAreaNames: [UUID: String]
     let manualBlockAreaNames: [UUID: String]
     let totalTrackedSeconds: Int
@@ -74,9 +74,9 @@ struct DailyReportSummary: Equatable, Sendable {
     /// Standalone completed task count.
     var completedTaskCount: Int { completedTasks.count }
 
-    /// Total completed tasks across both Manual Blocks and standalone completions.
+    /// Total completed tasks across Tracked Sessions, Manual Blocks, and standalone completions.
     var totalCompletedTaskCount: Int {
-        let ownedCount = manualBlockCompletedTasks.values.reduce(0) { $0 + $1.count }
+        let ownedCount = blockCompletedTasks.values.reduce(0) { $0 + $1.count }
         return completedTasks.count + ownedCount
     }
 
@@ -118,7 +118,7 @@ enum ReportAggregator {
         sessions: [FocusSessionRecord],
         manualBlocks: [ManualTimeBlockRecord] = [],
         completedTasks: [CompletedTaskReportEntry] = [],
-        manualBlockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
+        blockCompletedTasks: [UUID: [CompletedTaskReportEntry]] = [:],
         activitiesByID: [UUID: ActivityDescriptor] = [:],
         areasByID: [UUID: AreaDescriptor] = [:],
         asOf: Date? = nil,
@@ -149,7 +149,7 @@ enum ReportAggregator {
                 manualBlocks: scheduledBlocks,
                 entries: entries,
                 completedTasks: [],
-                manualBlockCompletedTasks: [:],
+                blockCompletedTasks: [:],
                 sessionAreaNames: [:],
                 manualBlockAreaNames: manualBlockAreaNames,
                 totalTrackedSeconds: 0,
@@ -172,8 +172,8 @@ enum ReportAggregator {
             }
             .sorted { $0.startedAt < $1.startedAt }
 
-        let elapsedBlockIDs = Set(elapsedManualBlocks.map(\.id))
-        let scopedManualBlockTasks = manualBlockCompletedTasks.filter { elapsedBlockIDs.contains($0.key) }
+        let visibleOwnerIDs = Set(visibleSessions.map(\.id)).union(elapsedManualBlocks.map(\.id))
+        let scopedBlockTasks = blockCompletedTasks.filter { visibleOwnerIDs.contains($0.key) }
 
         let entries: [DailyReportEntry] = (
             visibleSessions.map(DailyReportEntry.session) +
@@ -211,7 +211,7 @@ enum ReportAggregator {
             manualBlocks: elapsedManualBlocks,
             entries: entries,
             completedTasks: completedTasks,
-            manualBlockCompletedTasks: scopedManualBlockTasks,
+            blockCompletedTasks: scopedBlockTasks,
             sessionAreaNames: sessionAreaNames,
             manualBlockAreaNames: manualBlockAreaNames,
             totalTrackedSeconds: totalTrackedSeconds,

@@ -35,6 +35,13 @@ struct GrindstoneApp: App {
         .defaultSize(width: 360, height: 245)
         .windowResizability(.contentSize)
 
+        Window("New Task", id: SceneID.newTask) {
+            NewTaskWindowView(coordinator: coordinator)
+                .positionFloatingOverMainWindow(using: coordinator.windowController)
+        }
+        .defaultSize(width: 375, height: 340)
+        .windowResizability(.contentSize)
+
         Window("Daily Report", id: SceneID.dayReport) {
             DayReportWindowView(coordinator: coordinator)
                 .positionAdjacentToMainWindow(using: coordinator.windowController)
@@ -61,6 +68,13 @@ private struct GrindstoneCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Task…") {
+                openWindow(id: SceneID.newTask)
+            }
+            .keyboardShortcut("n", modifiers: [.command])
+        }
+
         CommandGroup(after: .sidebar) {
             Button(coordinator.preferences.isTasksPaneVisible ? "Hide Tasks Pane" : "Show Tasks Pane") {
                 coordinator.toggleTasksPane()

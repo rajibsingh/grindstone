@@ -5,6 +5,7 @@ enum SceneID {
     static let main = "main-timer"
     static let activityEditor = "activity-editor"
     static let areaEditor = "area-editor"
+    static let newTask = "new-task"
     static let dayReport = "day-report"
     static let pastReports = "past-reports"
 }
@@ -225,41 +226,83 @@ final class AppCoordinator {
         collisionCoordinator.handleManualBlockDeleted(id: id)
     }
 
-    // MARK: - Task ↔ Manual Block Integration
+    // MARK: - Task ↔ Planner Block Integration (Manual & Tracked Blocks)
 
-    func ownedTasksByManualBlockID(for manualBlocks: [ManualTimeBlockRecord]) -> [UUID: [ManualBlockOwnedTask]] {
-        taskStore.ownedTasks(forManualBlockIDs: Set(manualBlocks.map(\.id)))
+    func ownedTasksByBlockID(
+        for manualBlocks: [ManualTimeBlockRecord],
+        trackedBlocks: [PlannerTrackedBlock]
+    ) -> [UUID: [ManualBlockOwnedTask]] {
+        var ids = Set(manualBlocks.map(\.id))
+        for tracked in trackedBlocks {
+            if let id = tracked.sessionID ?? tracked.liveBlock?.sessionID {
+                ids.insert(id)
+            }
+        }
+        return taskStore.ownedTasks(forManualBlockIDs: ids)
     }
 
     /// Associates a dragged task (active or already-completed) with an existing Manual Time Block.
     /// Past blocks (`endedAt <= now`) mark an active task completed immediately; in-progress or
     /// future blocks (`endedAt > now`) keep an active task open and linked until checked off.
     func dropTask(_ payload: TaskDragPayload, ontoManualBlock block: ManualTimeBlockRecord, now: Date = Date(), calendar: Calendar = .current) {
-        let isPastBlock = block.endedAt <= now
+        attachTask(
+            payload,
+            toBlockID: block.id,
+            blockStartedAt: block.startedAt,
+            isPastBlock: block.endedAt <= now,
+            now: now,
+            calendar: calendar
+        )
+        plannerStore.bumpManualBlocksRevision()
+    }
+
+    /// Associates a dragged task (active or already-completed) with a Tracked Timer Session block
+    /// (completed or currently running/paused live block).
+    func dropTask(_ payload: TaskDragPayload, ontoTrackedBlock block: PlannerTrackedBlock, now: Date = Date(), calendar: Calendar = .current) {
+        guard let blockID = block.sessionID ?? block.liveBlock?.sessionID else { return }
+        let isPastBlock = !block.isLive && block.end <= now
+        attachTask(
+            payload,
+            toBlockID: blockID,
+            blockStartedAt: block.start,
+            isPastBlock: isPastBlock,
+            now: now,
+            calendar: calendar
+        )
+        plannerStore.bumpSessionsRevision()
+    }
+
+    private func attachTask(
+        _ payload: TaskDragPayload,
+        toBlockID blockID: UUID,
+        blockStartedAt: Date,
+        isPastBlock: Bool,
+        now: Date,
+        calendar: Calendar
+    ) {
         switch payload {
         case .active(let taskID, let scheduledDate, _, _, _, _):
             if isPastBlock {
-                let completedDay = calendar.startOfDay(for: block.startedAt)
+                let completedDay = calendar.startOfDay(for: blockStartedAt)
                 taskStore.completeTaskByID(
                     taskID: taskID,
                     scheduledDate: scheduledDate,
                     completedDate: completedDay,
-                    manualBlockID: block.id,
+                    manualBlockID: blockID,
                     now: now,
                     calendar: calendar
                 )
             } else {
                 taskStore.linkOpenTask(
                     taskID: taskID,
-                    toManualBlockID: block.id,
+                    toManualBlockID: blockID,
                     scheduledDate: scheduledDate,
                     calendar: calendar
                 )
             }
         case .completed(let completionID, _, _, _, _, _):
-            taskStore.linkCompletion(completionID: completionID, toManualBlockID: block.id)
+            taskStore.linkCompletion(completionID: completionID, toManualBlockID: blockID)
         }
-        plannerStore.bumpManualBlocksRevision()
     }
 
     /// Attempts to drop a dragged task onto empty timeline space at `cursorTime`.
@@ -309,6 +352,7 @@ final class AppCoordinator {
             taskStore.unlinkOpenTask(taskID: owned.taskID)
         }
         plannerStore.bumpManualBlocksRevision()
+        plannerStore.bumpSessionsRevision()
     }
 
     @discardableResult
@@ -336,6 +380,7 @@ final class AppCoordinator {
     }
 
     func deleteSession(id: UUID) {
+        taskStore.detachTasksFromManualBlock(manualBlockID: id)
         plannerStore.deleteSession(id: id)
     }
 
@@ -373,16 +418,18 @@ final class AppCoordinator {
 
     func dayReport(for date: Date, asOf now: Date = Date(), calendar: Calendar = .current) -> DailyReportSummary {
         let dayManualBlocks = plannerStore.manualBlocks(onDay: date, calendar: calendar)
+        let daySessions = plannerStore.sessions(onDay: date, calendar: calendar)
+        let allBlockIDs = Set(dayManualBlocks.map(\.id)).union(daySessions.map(\.id))
         let taskBreakdown = taskStore.reportCompletedTasks(
             onDay: date,
-            manualBlockIDs: Set(dayManualBlocks.map(\.id)),
+            manualBlockIDs: allBlockIDs,
             asOf: now,
             calendar: calendar
         )
         return plannerStore.dayReport(
             for: date,
             completedTasks: taskBreakdown.standalone,
-            manualBlockCompletedTasks: taskBreakdown.byManualBlockID,
+            blockCompletedTasks: taskBreakdown.byManualBlockID,
             activitiesByID: activitiesByID,
             areasByID: areasByID,
             asOf: now,
@@ -429,6 +476,11 @@ final class AppCoordinator {
 
         timerEngine.onRecordSession = { [weak self] payload in
             self?.plannerStore.recordCompletedTimerSession(payload)
+        }
+
+        timerEngine.onDiscardSession = { [weak self] discardedID in
+            self?.taskStore.detachTasksFromManualBlock(manualBlockID: discardedID)
+            self?.plannerStore.bumpSessionsRevision()
         }
 
         timerEngine.onTick = { [weak self] now in

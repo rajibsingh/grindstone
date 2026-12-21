@@ -273,7 +273,7 @@ struct AreaAndTaskRepositoryTests {
         // Task is completed inside the Manual Block (not duplicated in standalone report tasks)
         let reportAfterPastDrop = coordinator.dayReport(for: dayStart, asOf: now, calendar: calendar)
         #expect(reportAfterPastDrop.completedTasks.isEmpty)
-        #expect(reportAfterPastDrop.manualBlockCompletedTasks[createdBlock.id]?.map(\.name) == ["Draft RFC"])
+        #expect(reportAfterPastDrop.blockCompletedTasks[createdBlock.id]?.map(\.name) == ["Draft RFC"])
         #expect(reportAfterPastDrop.totalCompletedTaskCount == 1)
 
         // 4. Dropping an active task onto an in-progress block (`endedAt > now`) keeps it OPEN & linked,
@@ -295,14 +295,48 @@ struct AreaAndTaskRepositoryTests {
         let afterBlockEnded = inProgressEnd.addingTimeInterval(60)
         let reportAfterCheckoff = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
         #expect(reportAfterCheckoff.completedTasks.isEmpty)
-        #expect(reportAfterCheckoff.manualBlockCompletedTasks[inProgressBlock.id]?.map(\.name) == ["Deep Clean"])
+        #expect(reportAfterCheckoff.blockCompletedTasks[inProgressBlock.id]?.map(\.name) == ["Deep Clean"])
         #expect(reportAfterCheckoff.totalCompletedTaskCount == 2)
 
         // 5. Deleting a Manual Block that owns completed tasks leaves them completed as standalone tasks!
         coordinator.deleteManualBlock(id: createdBlock.id)
         let reportAfterDelete = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
         #expect(reportAfterDelete.completedTasks.map(\.name) == ["Draft RFC"])
-        #expect(reportAfterDelete.manualBlockCompletedTasks[createdBlock.id] == nil)
+        #expect(reportAfterDelete.blockCompletedTasks[createdBlock.id] == nil)
         #expect(reportAfterDelete.totalCompletedTaskCount == 2)
+
+        // 6. Dropping a completed task onto a completed Tracked Timer session attaches it to that session!
+        let academic = try #require(coordinator.areas.first(where: { $0.name == "Academic" }))
+        coordinator.createActivity(name: "Deep Learning", areaID: academic.id)
+        let dlActivity = try #require(coordinator.activities.first(where: { $0.name == "Deep Learning" }))
+        let trackedSession = coordinator.createTrackedSession(
+            activity: dlActivity,
+            startedAt: calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 10, minute: 0))!,
+            endedAt: calendar.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 11, minute: 5))!
+        )
+        let trackedBlocks = coordinator.plannerTrackedBlocks(forDay: dayStart, now: afterBlockEnded, calendar: calendar)
+        let dlBlock = try #require(trackedBlocks.first(where: { $0.sessionID == trackedSession.id }))
+
+        let completedDraftRFC = try #require(reportAfterDelete.completedTasks.first(where: { $0.name == "Draft RFC" }))
+        let retroactivePayload = TaskDragPayload.completed(
+            completionID: completedDraftRFC.id,
+            taskID: defaultTask.id,
+            name: completedDraftRFC.name,
+            areaID: pro.id,
+            areaName: pro.name,
+            durationMinutes: 30
+        )
+        coordinator.dropTask(retroactivePayload, ontoTrackedBlock: dlBlock, now: afterBlockEnded, calendar: calendar)
+
+        let reportAfterTrackedDrop = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
+        #expect(reportAfterTrackedDrop.completedTasks.isEmpty)
+        #expect(reportAfterTrackedDrop.blockCompletedTasks[trackedSession.id]?.map(\.name) == ["Draft RFC"])
+        #expect(reportAfterTrackedDrop.totalCompletedTaskCount == 2)
+
+        // Deleting the tracked session detaches the completed task so it stays complete as standalone
+        coordinator.deleteSession(id: trackedSession.id)
+        let reportAfterSessionDelete = coordinator.dayReport(for: dayStart, asOf: afterBlockEnded, calendar: calendar)
+        #expect(reportAfterSessionDelete.completedTasks.map(\.name) == ["Draft RFC"])
+        #expect(reportAfterSessionDelete.blockCompletedTasks[trackedSession.id] == nil)
     }
 }

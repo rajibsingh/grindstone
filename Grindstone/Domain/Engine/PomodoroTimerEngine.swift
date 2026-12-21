@@ -40,6 +40,7 @@ struct CompletedSessionPayload: Equatable, Sendable {
 /// Snapshot of a currently active (running or mid-session paused) count-up timer block
 /// that grows downward from `startedAt` to `now` on the Planner timeline.
 struct LiveTimerBlock: Equatable, Sendable {
+    let sessionID: UUID
     let activityID: UUID
     let activityName: String
     let colorRGBA: RGBAColor
@@ -48,6 +49,28 @@ struct LiveTimerBlock: Equatable, Sendable {
     let pauseIntervals: [PauseInterval]
     let isPaused: Bool
     let notes: String
+
+    init(
+        sessionID: UUID = UUID(),
+        activityID: UUID,
+        activityName: String,
+        colorRGBA: RGBAColor,
+        startedAt: Date,
+        currentEnd: Date,
+        pauseIntervals: [PauseInterval],
+        isPaused: Bool,
+        notes: String
+    ) {
+        self.sessionID = sessionID
+        self.activityID = activityID
+        self.activityName = activityName
+        self.colorRGBA = colorRGBA
+        self.startedAt = startedAt
+        self.currentEnd = currentEnd
+        self.pauseIntervals = pauseIntervals
+        self.isPaused = isPaused
+        self.notes = notes
+    }
 }
 
 /// Drift-free count-up stopwatch engine.
@@ -70,6 +93,7 @@ final class PomodoroTimerEngine {
     private(set) var selectedActivity: ActivityDescriptor?
     private(set) var runState: RunState = .paused
     private(set) var elapsedSeconds: TimeInterval = 0
+    private(set) var activeSessionID: UUID?
     private(set) var activePeriodStartedAt: Date?
     private(set) var activePauseStartedAt: Date?
     private(set) var recordedPauseIntervals: [PauseInterval] = []
@@ -84,6 +108,7 @@ final class PomodoroTimerEngine {
     private let nowProvider: () -> Date
 
     var onRecordSession: ((CompletedSessionPayload) -> Void)?
+    var onDiscardSession: ((UUID) -> Void)?
     var onTick: ((Date) -> Void)?
 
     init(
@@ -155,6 +180,7 @@ final class PomodoroTimerEngine {
         }
 
         return LiveTimerBlock(
+            sessionID: activeSessionID ?? UUID(),
             activityID: activity.id,
             activityName: activity.name,
             colorRGBA: activity.colorRGBA,
@@ -237,6 +263,7 @@ final class PomodoroTimerEngine {
 
         if activePeriodStartedAt == nil {
             activePeriodStartedAt = now
+            activeSessionID = activeSessionID ?? UUID()
         }
 
         accumulatedBeforeCurrentSegment = elapsedSeconds
@@ -261,7 +288,11 @@ final class PomodoroTimerEngine {
     func discardSession() {
         guard selectedActivity != nil else { return }
         stopTickLoop()
+        let discardedID = activeSessionID
         resetSessionState(clearNotes: false)
+        if let discardedID {
+            onDiscardSession?(discardedID)
+        }
         persistSnapshot()
     }
 
@@ -277,6 +308,7 @@ final class PomodoroTimerEngine {
 
         let effectiveEnd = capDate.map { min(now, $0) } ?? now
         let startedAt = activePeriodStartedAt ?? effectiveEnd.addingTimeInterval(-elapsedSeconds)
+        let sessionID = activeSessionID ?? UUID()
         let resolved = resolvedElapsedAndPauses(
             startedAt: startedAt,
             endedAt: effectiveEnd,
@@ -286,6 +318,7 @@ final class PomodoroTimerEngine {
         let didLog = resolved.elapsed >= Self.minimumLoggableSeconds && effectiveEnd > startedAt
         if didLog {
             let payload = CompletedSessionPayload(
+                id: sessionID,
                 activityID: activity.id,
                 activityNameSnapshot: activity.name,
                 areaNameSnapshot: activity.areaName,
@@ -297,6 +330,8 @@ final class PomodoroTimerEngine {
                 pauseIntervals: resolved.pauses
             )
             onRecordSession?(payload)
+        } else if let discardedID = activeSessionID {
+            onDiscardSession?(discardedID)
         }
 
         resetSessionState(clearNotes: true)
@@ -340,6 +375,7 @@ final class PomodoroTimerEngine {
         }
         return TimerSnapshot(
             activityID: activity.id,
+            activeSessionID: activeSessionID,
             elapsedSeconds: currentElapsed,
             activeStartedAt: activePeriodStartedAt,
             sessionNotes: sessionNotes,
@@ -382,6 +418,7 @@ final class PomodoroTimerEngine {
         runState = .paused
         accumulatedBeforeCurrentSegment = 0
         elapsedSeconds = 0
+        activeSessionID = nil
         activePeriodStartedAt = nil
         activePauseStartedAt = nil
         recordedPauseIntervals = []
@@ -406,6 +443,7 @@ final class PomodoroTimerEngine {
         accumulatedBeforeCurrentSegment = snapshot.elapsedSeconds
         elapsedSeconds = snapshot.elapsedSeconds
         activePeriodStartedAt = snapshot.activeStartedAt
+        activeSessionID = snapshot.activeStartedAt != nil ? (snapshot.activeSessionID ?? UUID()) : nil
         recordedPauseIntervals = snapshot.pauseIntervals.significant
         if snapshot.activeStartedAt != nil {
             activePauseStartedAt = snapshot.activePauseStartedAt ?? snapshot.savedAt

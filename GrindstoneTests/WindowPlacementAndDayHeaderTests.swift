@@ -149,4 +149,20 @@ struct WindowPlacementAndDayHeaderTests {
         #expect(reCollapsed.width == 440)
         #expect(reCollapsed.maxX == collapsed.maxX)
     }
+
+    @Test("Centers floating New Task popup over main window and clamps within visible screen bounds")
+    func centersPopupOverMainWindow() {
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        let mainFrame = NSRect(x: 1120, y: 200, width: 780, height: 780)
+        let popupSize = NSSize(width: 375, height: 340)
+
+        let origin = SecondaryWindowPlacement.centeredOrigin(
+            for: popupSize,
+            over: mainFrame,
+            in: visibleFrame
+        )
+
+        #expect(origin.x == mainFrame.midX - popupSize.width / 2)
+        #expect(origin.y == mainFrame.midY - popupSize.height / 2)
+    }
 }

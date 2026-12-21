@@ -17,6 +17,7 @@ struct PlannerCanvasActions {
     let updateTrackedSessionRange: (_ id: UUID, _ start: Date, _ end: Date, _ shiftPauses: Bool) -> Void
     let requestDeleteTrackedSession: (_ block: PlannerTrackedBlock) -> Void
     let dropTaskOntoManualBlock: (_ payload: TaskDragPayload, _ block: ManualTimeBlockRecord) -> Void
+    let dropTaskOntoTrackedBlock: (_ payload: TaskDragPayload, _ block: PlannerTrackedBlock) -> Void
     let dropTaskOntoEmptySpace: (_ payload: TaskDragPayload, _ cursorTime: Date) -> Void
     let unlinkOwnedTask: (_ owned: ManualBlockOwnedTask) -> Void
 }
@@ -38,7 +39,7 @@ struct PlannerTimelineCanvasView: View {
     let now: Date
     let trackedBlocks: [PlannerTrackedBlock]
     let manualBlocks: [ManualTimeBlockRecord]
-    let ownedTasksByManualBlockID: [UUID: [ManualBlockOwnedTask]]
+    let ownedTasksByBlockID: [UUID: [ManualBlockOwnedTask]]
     let activities: [ActivityDescriptor]
     let areasByID: [UUID: AreaDescriptor]
     let pauseColor: Color
@@ -252,9 +253,11 @@ struct PlannerTimelineCanvasView: View {
             let height = max(8, PlannerTimelineMetrics.yPosition(for: effectiveRange.end, dayStart: dayStart) - topY)
             let isSelected = block.sessionID.map { selectedItem == .session($0) } ?? false
             let otherOccupied = block.sessionID.map { occupiedRanges(excludingSessionID: $0) } ?? allOccupiedRanges
+            let blockOwnerID = block.sessionID ?? block.liveBlock?.sessionID
 
             PomodoroBlockView(
                 block: block,
+                ownedTasks: blockOwnerID.flatMap { ownedTasksByBlockID[$0] } ?? [],
                 displayRange: effectiveRange,
                 activities: activities,
                 pauseColor: pauseColor,
@@ -273,6 +276,12 @@ struct PlannerTimelineCanvasView: View {
                     if let sessionID = block.sessionID {
                         actions.updateTrackedSession(sessionID, updatedActivity, updatedNotes, updatedStart, updatedEnd)
                     }
+                },
+                onDropTask: { payload in
+                    actions.dropTaskOntoTrackedBlock(payload, block)
+                },
+                onUnlinkTask: { owned in
+                    actions.unlinkOwnedTask(owned)
                 },
                 onRequestDelete: {
                     actions.requestDeleteTrackedSession(block)
@@ -306,7 +315,7 @@ struct PlannerTimelineCanvasView: View {
                 coordinator: coordinator,
                 block: block,
                 area: block.resolvedArea(areasByID: areasByID),
-                ownedTasks: ownedTasksByManualBlockID[block.id] ?? [],
+                ownedTasks: ownedTasksByBlockID[block.id] ?? [],
                 displayRange: effectiveRange,
                 blockHeight: height,
                 isSelected: selectedItem == .manual(block.id),

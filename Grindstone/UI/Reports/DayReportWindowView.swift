@@ -56,6 +56,7 @@ struct DayReportWindowView: View {
                                         session: session,
                                         activityColor: session.resolvedColor(activitiesByID: activitiesByID),
                                         areaName: summary.sessionAreaNames[session.id],
+                                        completedTasks: summary.blockCompletedTasks[session.id] ?? [],
                                         pauseColor: coordinator.preferences.pauseColor
                                     )
 
@@ -63,7 +64,7 @@ struct DayReportWindowView: View {
                                     ManualBlockReportRowView(
                                         block: block,
                                         area: block.resolvedArea(areasByID: areasByID),
-                                        completedTasks: summary.manualBlockCompletedTasks[block.id] ?? [],
+                                        completedTasks: summary.blockCompletedTasks[block.id] ?? [],
                                         badgeLabel: summary.isFutureSchedule ? "Scheduled" : "Manual"
                                     )
                                 }

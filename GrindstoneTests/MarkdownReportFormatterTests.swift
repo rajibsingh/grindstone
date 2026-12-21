@@ -36,6 +36,10 @@ struct MarkdownReportFormatterTests {
             startedAt: manualStart,
             endedAt: manualEnd
         )
+        let sessionTask = CompletedTaskReportEntry(
+            name: "deeplearning.ai",
+            areaName: "Academic"
+        )
         let blockTask = CompletedTaskReportEntry(
             name: "Review API schemas",
             areaName: "Professional"
@@ -51,7 +55,10 @@ struct MarkdownReportFormatterTests {
             sessions: [session],
             manualBlocks: [manual],
             completedTasks: [standaloneTask],
-            manualBlockCompletedTasks: [manual.id: [blockTask]],
+            blockCompletedTasks: [
+                session.id: [sessionTask],
+                manual.id: [blockTask]
+            ],
             areasByID: [proArea.id: proArea],
             asOf: manualEnd
         )
@@ -62,13 +69,14 @@ struct MarkdownReportFormatterTests {
         )
 
         #expect(markdown.contains("# Daily Report — December 16, 2026"))
-        #expect(markdown.contains("**Tracked Work:** 25m (1 session) · **Other Work:** 30m (1 block) · **Paused:** 5m · **Completed Tasks:** 2 tasks"))
+        #expect(markdown.contains("**Tracked Work:** 25m (1 session) · **Other Work:** 30m (1 block) · **Paused:** 5m · **Completed Tasks:** 3 tasks"))
         #expect(markdown.contains("| Time | Area | Activity | Type | Duration | Tasks | Notes |"))
-        #expect(markdown.contains("| Professional | Architecture | Tracked | 25m |  | Drafted spec [Paused 5m ("))
+        #expect(markdown.contains("| Professional | Architecture | Tracked | 25m | deeplearning.ai | Drafted spec [Paused 5m ("))
         #expect(markdown.contains("| Professional | Design Review | Manual | 30m | Review API schemas | Approved API shape |"))
         #expect(markdown.contains("## Completed Tasks"))
         #expect(markdown.contains("| Finalize RFC | Professional | Shared with team |"))
         #expect(!markdown.contains("| Review API schemas | Professional |"))
+        #expect(!markdown.contains("| deeplearning.ai | Academic |"))
     }
 
     @Test("Escapes pipes and converts newlines in activity names and notes so Markdown tables stay valid")

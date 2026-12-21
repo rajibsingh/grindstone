@@ -5,6 +5,7 @@ import SwiftUI
 /// selection, exact-time editing, and delete actions for completed sessions.
 struct PomodoroBlockView: View {
     let block: PlannerTrackedBlock
+    let ownedTasks: [ManualBlockOwnedTask]
     let displayRange: TimeRange
     let activities: [ActivityDescriptor]
     let pauseColor: Color
@@ -15,6 +16,8 @@ struct PomodoroBlockView: View {
     let occupiedRanges: [TimeRange]
     let onSelect: () -> Void
     let onSaveEdits: (_ activity: ActivityDescriptor?, _ notes: String, _ startedAt: Date, _ endedAt: Date) -> Void
+    let onDropTask: (TaskDragPayload) -> Void
+    let onUnlinkTask: (ManualBlockOwnedTask) -> Void
     let onRequestDelete: () -> Void
     let onMoveChanged: (_ dragDeltaY: CGFloat) -> Void
     let onMoveEnded: () -> Void
@@ -23,6 +26,7 @@ struct PomodoroBlockView: View {
 
     @State private var isInspectorPresented = false
     @State private var isHovered = false
+    @State private var isDropTargeted = false
     @State private var activeDragStartY: CGFloat?
 
     private var activityColor: Color {
@@ -52,10 +56,12 @@ struct PomodoroBlockView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(
-                    isSelected && !block.isLive
-                        ? Color.accentColor.opacity(0.95)
-                        : activityColor.opacity(block.isLive ? 0.85 : (isHovered ? 0.8 : 0.55)),
-                    lineWidth: (isSelected && !block.isLive) ? 1.75 : (block.isLive ? 1.5 : 1)
+                    isDropTargeted
+                        ? activityColor
+                        : (isSelected && !block.isLive
+                            ? Color.accentColor.opacity(0.95)
+                            : activityColor.opacity(block.isLive ? 0.85 : (isHovered ? 0.8 : 0.55))),
+                    lineWidth: isDropTargeted ? 2.25 : ((isSelected && !block.isLive) ? 1.75 : (block.isLive ? 1.5 : 1))
                 )
         )
         .overlay(alignment: .trailing) {
@@ -131,15 +137,28 @@ struct PomodoroBlockView: View {
         .popover(isPresented: $isInspectorPresented, arrowEdge: .trailing) {
             PomodoroSessionInspectorPopover(
                 block: block,
+                ownedTasks: ownedTasks,
                 activities: activities,
                 pauseColor: pauseColor,
                 dayStart: dayStart,
                 dayEnd: dayEnd,
                 occupiedRanges: occupiedRanges,
                 onSave: onSaveEdits,
+                onUnlinkTask: onUnlinkTask,
                 onRequestDelete: onRequestDelete,
                 onDismiss: { isInspectorPresented = false }
             )
+        }
+        .dropDestination(for: String.self) { droppedStrings, _ in
+            isDropTargeted = false
+            guard let first = droppedStrings.first,
+                  let payload = TaskDragPayload.decode(from: first) else {
+                return false
+            }
+            onDropTask(payload)
+            return true
+        } isTargeted: { targeted in
+            isDropTargeted = targeted
         }
     }
 
@@ -207,6 +226,9 @@ struct PomodoroBlockView: View {
                 .fontWeight(.semibold)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+            if !ownedTasks.isEmpty {
+                BlockOwnedTasksBadge(count: ownedTasks.count, tint: activityColor, fontSize: 8.5)
+            }
             Spacer(minLength: 4)
             if (isHovered || isSelected) && !block.isLive && !showShortBlockActionPill {
                 hoverActionButtons
@@ -247,11 +269,24 @@ struct PomodoroBlockView: View {
                 }
             }
 
-            Text(compactRangeText)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
+            HStack(spacing: 5) {
+                Text(compactRangeText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                if !ownedTasks.isEmpty && blockHeight < 52 {
+                    BlockOwnedTasksBadge(count: ownedTasks.count, tint: activityColor)
+                }
+            }
+
+            if !ownedTasks.isEmpty && blockHeight >= 52 {
+                BlockOwnedTasksInlineList(
+                    ownedTasks: ownedTasks,
+                    maxVisible: blockHeight >= 86 ? 3 : 1
+                )
+            }
         }
     }
 

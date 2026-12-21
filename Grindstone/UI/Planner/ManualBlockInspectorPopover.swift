@@ -198,52 +198,10 @@ struct ManualBlockInspectorPopover: View {
                     )
             }
 
-            if !ownedTasks.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Tasks (\(ownedTasks.count))")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                    VStack(spacing: 4) {
-                        ForEach(ownedTasks) { owned in
-                            HStack(spacing: 6) {
-                                Image(systemName: owned.isCompleted ? "checkmark.circle.fill" : "circle")
-                                    .font(.caption)
-                                    .foregroundStyle(owned.areaColorRGBA.color)
-
-                                Text(owned.name)
-                                    .font(.caption)
-                                    .foregroundStyle(owned.isCompleted ? .secondary : .primary)
-                                    .strikethrough(owned.isCompleted)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-
-                                Spacer(minLength: 4)
-
-                                Text(owned.isCompleted ? "Done" : "Open")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.secondary)
-
-                                Button {
-                                    onUnlinkTask(owned)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .buttonStyle(.plain)
-                                .help(owned.isCompleted ? "Detach from block (stays completed)" : "Unlink from block")
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(.quaternary.opacity(0.45))
-                            )
-                        }
-                    }
-                }
-            }
+            OwnedTasksInspectorSection(
+                ownedTasks: ownedTasks,
+                onUnlinkTask: onUnlinkTask
+            )
         }
     }
 
